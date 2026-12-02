@@ -1,10 +1,14 @@
 """Ponto de entrada FastAPI do SmartDesk AI."""
 
-from fastapi import FastAPI, Request
+from pathlib import Path
+
+from app.core.async_utils import run_blocking
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.routes.tickets import router as tickets_router
+from app.api.dependencies import TicketOperations, get_ticket_operations
 from app.core.config import get_settings
 from app.core.exceptions import AppError
 from app.schemas.ticket import ErrorResponse, HealthResponse
@@ -38,9 +42,32 @@ async def root() -> dict[str, str]:
 
 
 @app.get("/health", response_model=HealthResponse, tags=["system"])
-async def health() -> HealthResponse:
-    # Sheets ainda não é conectado nesta etapa; não mascarar o estado real.
+async def health(operations: TicketOperations = Depends(get_ticket_operations)) -> HealthResponse:
+    components = {
+        "api": "ok",
+        "gemini": "configured" if settings.gemini_api_key else "not_configured",
+        "google_sheets": "not_configured",
+    }
+    if settings.google_sheets_spreadsheet_id and Path(
+        settings.google_service_account_file
+    ).is_file():
+        try:
+            await run_blocking(operations.sheets.health_check)
+            components["google_sheets"] = "ok"
+        except AppError as exc:
+            components["google_sheets"] = (
+                "not_configured"
+                if exc.code == "google_sheets_not_configured"
+                else "unavailable"
+            )
+    elif settings.google_sheets_spreadsheet_id:
+        components["google_sheets"] = "unavailable"
     return HealthResponse(
-        status="degraded",
-        components={"api": "ok", "google_sheets": "not_configured"},
+        status=(
+            "ok"
+            if components["gemini"] == "configured"
+            and components["google_sheets"] == "ok"
+            else "degraded"
+        ),
+        components=components,
     )

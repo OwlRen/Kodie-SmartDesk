@@ -6,6 +6,13 @@ import pytest
 from app.main import app
 
 
+@pytest.fixture(autouse=True)
+def reset_dependency_overrides():
+    app.dependency_overrides.clear()
+    yield
+    app.dependency_overrides.clear()
+
+
 @pytest.fixture
 def client():
     async def request(method: str, url: str, **kwargs):
