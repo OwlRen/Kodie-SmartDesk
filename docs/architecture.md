@@ -1,34 +1,62 @@
-# Arquitetura inicial
+# Arquitetura e decisões técnicas
 
-## Componentes previstos
+## Visão geral
 
-- **n8n** recebe o webhook externo, organiza os campos e chama a API.
-- **FastAPI** valida as solicitações, coordena os serviços e é o único componente que acessa o Google Sheets.
-- **Google Gemini** classifica a mensagem e produz resumo e resposta sugerida para revisão humana.
-- **Google Sheets** armazena tickets e eventos nas abas `Tickets` e `Events`.
+O SmartDesk AI separa recepção e roteamento (n8n), regras de aplicação (FastAPI), interpretação de texto (Gemini) e persistência (Google Sheets). FastAPI é o único componente autorizado a acessar a planilha. A resposta gerada pelo modelo é uma sugestão para revisão humana.
 
-Fluxo previsto: cliente → webhook n8n → API FastAPI → Gemini e Google Sheets → resultado JSON → roteamento no n8n.
+```mermaid
+flowchart LR
+    Cliente --> Hook[n8n Webhook]
+    Hook --> Fields[Edit Fields]
+    Fields --> API[FastAPI]
+    API --> Gemini[Google Gemini]
+    API --> Sheets[(Google Sheets)]
+    Sheets --> API
+    Gemini --> API
+    API --> Result[JSON estruturado]
+    Result --> Route[IF / Switch n8n]
+    Route --> Destinations[Destinos configuráveis]
+    Route --> Response[Respond to Webhook]
+```
 
-## Limites conhecidos
+## Responsabilidades
 
-O Google Sheets não oferece transações para esse fluxo. Verificação de idempotência seguida de gravação pode sofrer corrida entre requisições simultâneas. A implementação deverá tratar falhas parciais sem afirmar atomicidade.
+- **n8n:** recebe POST, normaliza campos, chama a API com `X-API-Key`, escolhe o destino pelo departamento e responde ao webhook. Não acessa Google Sheets.
+- **FastAPI:** valida dados com Pydantic, aplica idempotência e transições de status, coordena serviços e serializa erros.
+- **Gemini:** classifica categoria, prioridade e departamento; produz resumo e resposta sugerida em JSON estruturado.
+- **Google Sheets:** armazena dados em `Tickets` e auditoria em `Events`.
 
-## Serviço Gemini (Etapa 3)
+## API e serviços
 
-`app/services/gemini_service.py` usa `google-genai` com a API Interactions e saída estruturada JSON. A resposta é validada por `TicketAnalysis`. O prompt trata a mensagem do cliente como dado não confiável e define a resposta como sugestão para revisão humana. Chave, modelo e timeout são configurações de ambiente. A chamada real depende de `GEMINI_API_KEY`.
+`app/api/routes/tickets.py` define endpoints REST; schemas e Enums ficam em `app/schemas/ticket.py`. `TicketService` coordena análise, persistência, idempotência e status. `GeminiService` limita timeout e traduz falhas do SDK para erros da aplicação. `GoogleSheetsService` concentra chamadas à API v4, inicializa abas/cabeçalhos sem apagar dados, valida linhas e serializa acesso dentro do processo. `EventService` registra criação, análise e atualizações.
 
-## Persistência e coordenação (Etapa 4)
+As chamadas bloqueantes do cliente Google executam em um executor com concorrência limitada para não bloquear o loop assíncrono do FastAPI. Chaves e caminhos de credenciais são centralizados em `Settings`; logs e mensagens de erro não devem expor dados pessoais ou detalhes internos de credenciais.
 
-`GoogleSheetsService` é o único acesso à planilha. Inicializa as abas `Tickets` e `Events` e cabeçalhos ausentes sem apagar conteúdo. Grava texto com `RAW`, inclui retries limitados para leituras/atualizações seguras e não repete automaticamente operações `append` de resultado ambíguo. `EventService` registra criação, classificação e alterações. `TicketService` une Gemini, Sheets, idempotência, transições de estado e recuperação de falhas parciais. O endpoint de health verifica acesso à planilha quando a configuração externa existe.
+## Persistência e consistência
 
-O serviço faz varreduras por linhas para buscar UUID, chave idempotente, filtros e histórico. Isso é adequado ao volume de demonstração; planilhas grandes ficam lentas. Lock e idempotência protegem somente uma instância do processo. A Sheets API não fornece compare-and-swap entre workers nem transação entre a aba de tickets e a de eventos.
+`Tickets` guarda ID UUID, contato, mensagem original, classificação, resumo, resposta sugerida, status, datas ISO 8601 e chave idempotente. `Events` guarda UUID próprio, referência ao ticket, tipo de evento, valores anteriores/novos, descrição, data e responsável.
 
-Uma falha Gemini antes da criação do ticket não gera `analysis_failed` na aba `Events`, pois não há `ticket_id` correspondente na aba `Tickets`; gravar um evento nesse momento criaria uma referência órfã. A API retorna o erro sem confirmar criação.
+As operações gravam texto com `RAW`. Leituras e atualizações idempotentes têm retries limitados para falhas transitórias; `append` não é repetido automaticamente após resultado ambíguo para evitar duplicação. Em uma repetição idempotente, a aplicação tenta reparar eventos obrigatórios ausentes. Se a gravação do evento de status falhar, a atualização é verificada e pode ser revertida.
 
-## Workflow n8n (Etapa 5)
+Google Sheets não oferece transações, compare-and-swap ou índice. Consultas, filtros e idempotência varrem linhas. Locks evitam corridas dentro de uma instância, mas processos e containers diferentes ainda podem competir. Persistência do ticket e do evento são chamadas separadas; a aplicação não promete atomicidade. Uma falha Gemini antes da criação do ticket não grava `analysis_failed`, pois ainda não há ID de ticket que possa ser referenciado sem criar um evento órfão.
 
-`n8n/smartdesk_workflow.json` recebe POST, normaliza os campos, chama `POST /api/v1/tickets/analyze`, valida a presença do ID, encaminha por departamento em seis saídas e responde ao webhook. Erros do HTTP Request seguem para resposta de erro. Destinos são placeholders de configuração; não há notificações efetivas nem acesso do n8n à planilha. O arquivo exportado não contém a chave da API.
+## Segurança e configuração
 
-## Escopo desta versão do documento
+- Rotas de tickets exigem `X-API-Key`, comparada em tempo constante.
+- `N8N_API_KEY` é um segredo próprio do SmartDesk e deve ser configurado no FastAPI e no header HTTP Request do n8n. Não é o token da API pública do n8n nem a chave Gemini.
+- A chave Gemini fica em `GEMINI_API_KEY`; modelo e timeout são configuráveis.
+- A Service Account fica fora do código e da imagem Docker; Compose monta a pasta `credentials/` como somente leitura.
+- `.env`, credenciais e arquivos locais de runtime são ignorados pelo Git e pelo build context Docker.
+- Webhook exportado não tem autenticação de entrada. Antes de publicar, adicionar autenticação e TLS/proxy apropriado.
 
-Este documento registra a arquitetura e os serviços implementados até a Etapa 4. A autenticação Google real depende de configuração externa; n8n, Docker e as verificações finais serão detalhados nas respectivas etapas.
+## Workflow n8n
+
+`n8n/smartdesk_workflow.json` contém Webhook, Edit Fields, HTTP Request, IF, Switch, seis destinos configuráveis e Respond to Webhook. HTTP Request chama `POST /api/v1/tickets/analyze`; falhas seguem um caminho de erro. Os destinos são demonstrativos e não enviam notificações. O arquivo não contém credenciais reais e é importado inativo.
+
+## Docker Compose
+
+`docker-compose.yml` inicia os serviços `api` e `n8n` em rede bridge compartilhada. n8n usa `http://api:8000`, depende do healthcheck da API e persiste dados e chave de criptografia no volume `n8n_data`. Portas publicadas são limitadas a `127.0.0.1`. A imagem FastAPI roda com usuário não-root; o UID configurável permite ler a credencial montada no ambiente Linux local. Healthchecks testam disponibilidade HTTP dos processos; `GET /health` informa estado de Gemini e Sheets.
+
+## Testes e limites de integração
+
+A suíte Pytest/HTTPX usa doubles para Gemini e Google Sheets e não depende de chamadas externas ou pagas. Na revisão final, foram aprovados 35 testes. Integrações reais e inicialização da stack Docker requerem credenciais, conectividade e Docker Engine/Compose instalados.
