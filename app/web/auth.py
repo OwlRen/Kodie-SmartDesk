@@ -9,6 +9,9 @@ import time
 from dataclasses import dataclass, field
 from urllib.parse import parse_qs
 
+from argon2 import Type, extract_parameters
+from argon2.exceptions import InvalidHash
+
 from fastapi import HTTPException, Request
 
 from app.core.config import Settings, get_settings
@@ -41,7 +44,12 @@ _login_attempts: dict[str, list[float]] = {}
 
 def auth_is_configured(settings: Settings | None = None) -> bool:
     settings = settings or get_settings()
-    return bool(settings.smartdesk_operator_username and settings.smartdesk_operator_password_hash)
+    if not settings.smartdesk_operator_username or not settings.smartdesk_operator_password_hash:
+        return False
+    try:
+        return extract_parameters(settings.smartdesk_operator_password_hash).type is Type.ID
+    except (InvalidHash, TypeError, ValueError):
+        return False
 
 
 def _prune(now: float) -> None:

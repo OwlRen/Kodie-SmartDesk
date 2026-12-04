@@ -8,4 +8,4 @@ Capturas sugeridas para a apresentação:
 2. Execução de teste bem-sucedida com uma mensagem fictícia.
 3. Documentação `/docs` da API ou resposta JSON correspondente.
 
-As capturas ainda não foram geradas: a interface Docker/n8n não foi iniciada neste ambiente.
+As capturas ainda não foram geradas. Nenhum navegador esteve disponível para captura e revisão visual durante esta etapa. Use a lista acima como checklist manual; não inclua segredos, dados pessoais ou valores das credenciais. A matriz `docs/requirements-matrix.md` registra essa evidência como pendente.

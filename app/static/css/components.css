@@ -203,6 +203,39 @@
 .status-panel select, .status-panel textarea { width: 100%; min-height: 2.6rem; padding: .65rem .75rem; border: 1px solid var(--color-border-strong); border-radius: var(--radius-sm); color: var(--color-ink); background: var(--color-surface); font: inherit; }
 .status-panel textarea { min-height: 5rem; resize: vertical; }
 .notice--warning[role="alert"] { margin-bottom: 1rem; }
+.panel__period, .data-table th, .data-table td, .data-table td > small,
+.metric-card__top, .metric-card__foot, .form-note, .required-note,
+.form-field small, .detail-grid dt, .detail-grid dd, .detail-section h3,
+.system-row dt small, .system-note ul, .login-footnote, .page-size-form label,
+.pagination, .timeline-item__heading time, .timeline-item small {
+  color: var(--color-ink-soft);
+}
+.data-table td { color: var(--color-ink-muted); }
+.data-table th { font-size: 0.72rem; }
+.metric-card__value, .panel__heading h2, .system-row dt strong { color: var(--color-ink); }
+.metric-card__top, .data-table td > small, .form-note, .required-note,
+.form-field small, .detail-grid dt, .system-row dt small, .pagination,
+.timeline-item__heading time, .timeline-item small { font-size: var(--text-xs); }
+.form-field input::placeholder, .form-field textarea::placeholder,
+.search-field input::placeholder { color: #64748b; opacity: 1; }
+.search-field input, .select-field select, .status-panel select { color: #1e293b; }
+.analysis-fields dd, .detail-grid dd, .muted-copy, .response-empty,
+.analysis-placeholder strong, .empty-state h3 { color: #334155; }
+.muted-copy, .response-empty { font-size: var(--text-sm); line-height: 1.55; }
+.badge--neutral { border-color: #cbd5e1; background: #f1f5f9; color: #334155; }
+.badge--success { color: #166534; }
+.badge--warning { color: #854d0e; }
+.badge--danger { color: #991b1b; }
+.nav-link { color: #dbe5f2; }
+.sidebar__section-label, .sidebar__phase small, .sidebar__operator small { color: #cbd5e1; }
+:where(a, button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 3px solid #1d4ed8;
+  outline-offset: 2px;
+  box-shadow: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+}
 @media (max-width: 760px) {
   .filter-form { grid-template-columns: 1fr; }
   .filter-form .search-field { grid-column: auto; }

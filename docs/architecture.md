@@ -2,106 +2,187 @@
 
 ## Visão geral
 
-O SmartDesk AI separa recepção e roteamento (n8n), regras de aplicação (FastAPI), interpretação (Gemini) e armazenamento (PostgreSQL). A API mantém a resposta sugerida como conteúdo para revisão humana.
+O SmartDesk AI separa interface administrativa, automação, REST de integração, classificação Gemini e persistência relacional. Navegador não recebe chaves técnicas. O n8n não acessa o PostgreSQL. A sugestão Gemini é um rascunho interno para revisão humana, nunca uma mensagem enviada ao cliente.
 
-~~~mermaid
+```mermaid
 flowchart LR
-    Cliente --> Hook[n8n Webhook]
-    Hook --> Fields[Validação e normalização]
-    Fields --> API[FastAPI]
-    API --> Gemini[Google Gemini]
-    API --> DB[(PostgreSQL)]
-    DB --> API
-    Gemini --> API
-    API --> Result[JSON estruturado]
-    Result --> Route[Switch por departamento]
-    Route --> Destinations[Destinos configuráveis]
-    Route --> Response[Resposta do webhook]
-~~~
+  Browser[Navegador] -->|HTTPS em instalação publicada / HTTP local na demo| Web[FastAPI Web: sessão e CSRF]
+  Web -->|Novo atendimento: X-SmartDesk-Webhook-Key + Idempotency-Key| Hook[n8n Webhook]
+  Hook -->|HTTP Header Auth: X-API-Key| REST[FastAPI REST]
+  REST -->|google-genai 2.34.0: generate_content JSON schema| Gemini[gemini-3.5-flash-lite]
+  REST -->|SQLAlchemy + Psycopg 3| PG[(PostgreSQL 18.7)]
+  Web -->|Consultas e status via serviços/repos existentes| PG
+  PG --> Web
+  Gemini --> REST
+  REST --> Hook
+  Hook -->|Switch / destino lógico e resposta HTTP| Web
+```
 
-## Responsabilidades
+O último retorno de `n8n` à camada web acontece na criação; depois a interface lê os dados persistidos por serviços da FastAPI. O destino do Switch indica departamento e não dispara notificação externa.
 
-- n8n recebe e valida POST, chama a API com X-API-Key e Idempotency-Key, roteia o departamento e responde ao webhook. Não acessa o banco diretamente.
-- FastAPI valida os dados com Pydantic, aplica regras de idempotência e transição de status, coordena Gemini e PostgreSQL e serializa erros.
-- Gemini classifica categoria, prioridade e departamento e gera resumo e resposta sugerida em JSON estruturado.
-- PostgreSQL armazena os registros tickets e events com constraints e índices.
+## Fluxo de criação
 
-## Camadas do backend
+```mermaid
+sequenceDiagram
+  actor Operador
+  participant Browser as Navegador
+  participant Web as FastAPI Web
+  participant N8N as n8n 3.4.2
+  participant API as FastAPI REST
+  participant Gemini as Gemini Flash-Lite
+  participant PG as PostgreSQL
+  Operador->>Browser: Envia formulário sintético
+  Browser->>Web: POST /dashboard/api/tickets + sessão/CSRF/operação
+  Web->>N8N: POST /webhook/smartdesk-ai + segredo de webhook + Idempotency-Key
+  N8N->>N8N: Valida entrada e normaliza a chave
+  N8N->>API: POST /api/v1/tickets/analyze + X-API-Key + mesma chave
+  API->>PG: Busca chave idempotente
+  alt chave existente e conteúdo igual
+    PG-->>API: Ticket já gravado
+  else chave ausente no banco
+    API->>Gemini: Mensagem não confiável + prompt V3 + schema JSON
+    Gemini-->>API: Saída estruturada
+    API->>API: Valida TicketAnalysis com Pydantic
+    API->>PG: Transação: ticket + ticket_created + analysis_completed
+    PG-->>API: Commit
+  end
+  API-->>N8N: Ticket/error estruturado
+  N8N->>N8N: Trata status, Switch por departamento (sem notificação)
+  N8N-->>Web: HTTP final
+  Web-->>Browser: Classificação para revisão do operador
+```
 
-- app/api/routes define os endpoints REST e app/api/dependencies injeta os serviços.
-- app/schemas define contratos de entrada/saída e enums.
-- app/models declara o mapeamento SQLAlchemy.
-- app/repositories contém as consultas e gravações SQL.
-- app/services coordena regras de tickets/eventos e integra Gemini.
-- app/db cria AsyncEngine, fábrica de sessões e encerramento do pool.
-- alembic contém migrações versionadas; create_all não é usado no runtime.
+## Fluxo de autenticação web
 
-Psycopg 3 é usado em modo assíncrono. Cada operação abre uma AsyncSession de curta duração que é fechada ao concluir. Nenhuma transação fica aberta durante a chamada externa Gemini. Parâmetros PostgreSQL limitam conexão, statement e lock waits. O shutdown da aplicação descarta o engine e suas conexões.
+```mermaid
+sequenceDiagram
+  actor Operador
+  participant Browser as Navegador
+  participant Web as FastAPI Web
+  Operador->>Browser: Abre /login
+  Browser->>Web: GET /login
+  Web-->>Browser: Form + cookie de sessão opaca + CSRF
+  Operador->>Browser: Envia usuário e senha
+  Browser->>Web: POST /login + CSRF
+  Web->>Web: Compara usuário e verifica hash Argon2id
+  Web->>Web: Troca sessão e emite cookie HttpOnly
+  Web-->>Browser: Redirect 303 para /dashboard
+  Browser->>Web: Rotas HTML/JSON com cookie
+  Web->>Web: Valida sessão; mutações também validam CSRF
+```
+
+O estado de sessão e tentativas de login fica em memória de um processo; reiniciar a API invalida sessões. O painel configura um operador. O limite de login (cinco falhas em 15 minutos por endereço) também é local ao processo. Cookies são HttpOnly/SameSite=Lax e Secure em HTTPS ou configuração. O navegador não recebe `X-API-Key`, `X-SmartDesk-Webhook-Key`, `GEMINI_API_KEY`, senha/hash ou `DATABASE_PASSWORD`.
+
+## Consulta e mudança de status
+
+```mermaid
+flowchart LR
+  Browser[Navegador autenticado] -->|GET dashboard/lista/detalhe/events| Web[Rotas web e JSON protegidas]
+  Web --> Ops[TicketOperations / TicketService]
+  Ops --> Repo[SQLAlchemy Repositories]
+  Repo --> PG[(PostgreSQL)]
+  Browser -->|PATCH status + cookie + CSRF| Web
+  Web --> Ops
+  Ops -->|Transação curta + SELECT FOR UPDATE| PG
+  PG -->|ticket atualizado + status_changed + ticket_updated| Ops
+  Ops --> Web
+```
+
+Consultas e atualização de status do navegador usam os serviços/repositórios existentes e PostgreSQL diretamente pelo backend. Não passam por n8n nem fazem nova chamada Gemini. As rotas REST `/api/v1/tickets...` são para integração externa protegida por `X-API-Key`.
+
+## Idempotência
+
+```mermaid
+sequenceDiagram
+  participant Caller as Cliente/n8n
+  participant API as FastAPI
+  participant PG as PostgreSQL
+  participant Gemini
+  Caller->>API: POST análise + Idempotency-Key K + conteúdo A
+  API->>PG: SELECT por K
+  alt K já existe e payload coincide
+    PG-->>API: ticket existente
+    API-->>Caller: mesmo UUID (sem nova análise)
+  else K não existe
+    API->>Gemini: analisar A
+    Gemini-->>API: análise estruturada
+    API->>PG: INSERT ticket + eventos, UNIQUE(K)
+    PG-->>API: commit
+    API-->>Caller: ticket criado
+  end
+  Caller->>API: replay sequencial K + A
+  API-->>Caller: mesmo ticket
+  Caller->>API: replay K + conteúdo diferente B
+  API-->>Caller: HTTP 409
+```
+
+O workflow lê a chave em precedência: cabeçalho `Idempotency-Key`, `body.idempotency_key`, `body.event_id`. Ela é obrigatória nesse webhook e é encaminhada sem troca para a FastAPI. Na API REST é opcional; quando omitida, a API gera uma chave interna que o chamador não conhece. A constraint UNIQUE do PostgreSQL evita duplicação persistida. Duas chamadas simultâneas podem chamar Gemini antes que ambas tentem inserir; não se promete exclusão mútua no provedor nem execução exatamente uma vez.
 
 ## Modelo relacional
 
-### tickets
+```mermaid
+erDiagram
+  TICKETS ||--o{ EVENTS : possui
+  TICKETS {
+    uuid id PK
+    varchar customer_name
+    varchar customer_email
+    varchar original_message
+    enum category
+    enum priority
+    enum department
+    varchar summary
+    varchar suggested_reply
+    enum status
+    timestamptz created_at
+    timestamptz updated_at
+    varchar idempotency_key UK
+  }
+  EVENTS {
+    uuid event_id PK
+    uuid ticket_id FK
+    varchar event_type
+    varchar previous_value
+    varchar new_value
+    varchar description
+    timestamptz created_at
+    varchar actor
+  }
+```
 
-- id UUID primária, gerado com uuid4.
-- customer_name (120), customer_email (254), original_message (5000).
-- category, priority, department e status como enums nativos PostgreSQL.
-- summary (500) e suggested_reply (2000).
-- created_at e updated_at como timestamp with time zone.
-- idempotency_key (200), obrigatória e única.
-- Índices por category, priority, department, status e ordenação de created_at/id.
+O schema é versionado por Alembic; migrações são aplicadas no start da API (`alembic upgrade head`). Criação persiste ticket e eventos `ticket_created`/`analysis_completed` numa transação. Alteração de estado e eventos `status_changed`/`ticket_updated` também são atômicos. FK usa `ON DELETE RESTRICT`; não há rota de exclusão. PostgreSQL é a persistência exclusiva nesta versão; dados da planilha antiga não foram importados.
 
-### events
+## Tratamento de falhas externas
 
-- event_id UUID primária; ticket_id UUID referenciando tickets.id.
-- event_type (80), previous_value/new_value (500), description (1000), actor (120).
-- created_at como timestamp with time zone.
-- Índice por ticket_id, created_at e event_id.
-- A FK usa ON DELETE RESTRICT; não há exclusão em cascata nem rota de exclusão.
+```mermaid
+flowchart TD
+  Start[API recebe solicitação] --> DB{Consulta PostgreSQL idempotente}
+  DB -->|indisponível/timeout| DBErr[Erro 503/504 estruturado]
+  DB -->|chave existente, payload igual| Existing[Retorna ticket existente]
+  DB -->|sem chave existente| AI[Gemini: uma tentativa, timeout configurado 60s]
+  AI -->|HTTP 429| Rate[Erro gemini_rate_limited / HTTP 503]
+  AI -->|HTTP 408/504 ou timeout local| Timeout[Erro gemini_timeout / HTTP 504]
+  AI -->|HTTP 5xx / rede| Unavailable[Erro gemini_unavailable / HTTP 503]
+  AI -->|auth, rejeição, JSON/schema inválido| Rejected[Erro tipado HTTP 502]
+  AI -->|resposta validada| Save[Transação PostgreSQL: ticket + eventos]
+  Save -->|erro de gravação| DBErr
+  Save -->|commit| Done[HTTP 201]
+```
 
-## Transações e idempotência
+O SDK está fixado em `google-genai==2.34.0`, usa `generate_content`, `response_json_schema`, `TicketAnalysis`, `ThinkingLevel.LOW` e `GEMINI_TIMEOUT_SECONDS=60`. Não existe fallback automático. Timeout externo pode deixar o chamador sem saber se houve commit; use a mesma chave ao repetir. O node HTTP Request no n8n tem 120 s; a camada web tem timeout configurável de 105 s. O endpoint `/health` consulta PostgreSQL e informa somente se a chave Gemini está configurada, não se o Gemini está disponível.
 
-Análise Gemini ocorre antes da transação. Depois da análise, o ticket e os eventos ticket_created e analysis_completed são inseridos e commitados na mesma transação. Falha em qualquer insert resulta em rollback. Atualização de status usa SELECT FOR UPDATE e salva a mudança e os eventos status_changed e ticket_updated na mesma transação. A paginação, filtros e ordenação são executados pelo banco.
+## Componentes e volumes Docker
 
-Antes de chamar Gemini, a API consulta a chave existente. Se o ticket existir com os mesmos customer_name, customer_email e message, retorna o mesmo registro sem nova chamada Gemini. Se o conteúdo divergir, responde 409. A constraint UNIQUE coordena processos concorrentes: caso duas execuções cheguem a inserir simultaneamente, apenas uma persiste e a perdedora consulta o ticket vencedor. Isso garante unicidade no banco, mas não execução única Gemini; ambas podem gerar uma análise antes da disputa de gravação.
+- `api`: Python 3.12, usuário não root `app`, sem mount do `.env`; recebe variáveis do Compose e código selecionado pelo Dockerfile.
+- `postgres`: PostgreSQL `18.7`, healthcheck `pg_isready`, named volume `postgres_data`, sem porta publicada.
+- `n8n`: `n8nio/n8n:3.4.2`, named volume `n8n_data`, healthcheck `/healthz`.
+- Rede privada Compose `smartdesk`; serviço usa DNS interno `api`, `postgres`, `n8n`. Portas API 8000 e editor n8n 5678 são bind em `127.0.0.1`.
+- Serviços reiniciam com `unless-stopped`; o perfil `test` usa PostgreSQL separado em tmpfs sem porta nem volume persistente.
 
-Quando o cliente não envia a chave, a API gera e grava uma chave UUID interna. Como não é conhecida pelo cliente, reenvio sem chave pode criar outro ticket. O workflow exportado requer uma chave enviada pelo chamador para viabilizar replays idempotentes.
+Veja procedimentos reprodutíveis em [installation.md](installation.md), [n8n-setup.md](n8n-setup.md), [api-reference.md](api-reference.md) e [troubleshooting.md](troubleshooting.md).
 
-## Gemini e observabilidade
+## Gemini, prompt ativo e revisão humana
 
-O serviço usa por padrão `gemini-3.5-flash-lite` com `google-genai==2.34.0`, `generate_content`, `response_json_schema`, `TicketAnalysis`, `ThinkingLevel.LOW` e timeout de 60 segundos. O modelo permanece configurável por `GEMINI_MODEL`. A validação Pydantic e as proteções contra prompt injection são mantidas. Logs do Gemini e PostgreSQL registram apenas operação, resultado, duração e classe/código de falha; não gravam mensagem, conteúdo de resposta ou credenciais.
+O prompt ativo é a V3 em `app/prompts/classification.txt`, cujo hash coincide com `app/prompts/classification_v3.txt`. A V2 exata foi preservada em `tests/fixtures/classification_prompt_v2.txt`, e a V1 em `tests/fixtures/classification_prompt_baseline.txt`. Resultados V1/V2/V3 e a decisão de adoção estão em `docs/evaluation/`; não se deve tratar 15 respostas válidas como garantia de estabilidade futura. A instrução anti-injection é uma defesa de prompt, não uma proteção absoluta.
 
-As respostas sugeridas destinam-se exclusivamente à revisão humana. Para a Etapa 5 ficam pendentes a avaliação dos critérios de prioridade, o refinamento entre dúvida/reclamação/solicitação e a revisão para evitar pedidos desnecessários de dados financeiros sensíveis ou promessas de ações ainda não realizadas. Respostas sugeridas não devem pedir senhas, códigos de autenticação ou dados completos de cartões.
-
-GET /health verifica a conexão PostgreSQL com SELECT 1. O campo gemini mostra apenas configured/not_configured; não realiza uma chamada ao provedor e não afirma disponibilidade Gemini.
-
-## Configuração e segurança
-
-Credenciais ficam em .env, que não deve ser versionado. PostgreSQL usa variáveis DATABASE_*; a URL é construída com sqlalchemy.URL.create para lidar com caracteres especiais da senha. O Compose não publica a porta PostgreSQL no host. O perfil de testes cria um PostgreSQL separado em tmpfs sem volume persistente ou porta publicada.
-
-O serviço API e o n8n compartilham uma rede Compose, mas apenas a API conecta ao PostgreSQL. O n8n mantém seu próprio armazenamento interno no volume n8n_data, que não é alterado. Credenciais Google podem permanecer como backup local ignorado pelo Git; a aplicação não monta nem as utiliza.
-
-## Workflow n8n
-
-n8n/smartdesk_workflow.json preserva Webhook autenticado, normalização, HTTP Header Auth para FastAPI, chave de idempotência, tratamento de respostas e falhas, Switch com seis rotas e fallback. A versão continua n8nio/n8n:3.4.2. O timeout HTTP do workflow é 120 segundos; cobre o limite de 60 s Gemini, os limites de conexão, consultas e locks do PostgreSQL e a margem de serialização/resposta. O PostgreSQL não é acessado pelo n8n.
-
-## Interface web — Etapas 3 e 4
-
-FastAPI renderiza páginas Jinja2 e serve CSS/JS locais. A autenticação usa um operador único configurado por username e hash Argon2id. Sessões opacas aleatórias são mantidas em memória, com validade fixa, troca após login e revogação no logout. Cookies são HttpOnly/SameSite=Lax e Secure em HTTPS/configuração. CSRF é exigido em todas as mutações, incluindo login/logout. Um rate limit em memória permite até cinco falhas por endereço em quinze minutos. Essa implementação é adequada ao único processo Uvicorn do Compose de demonstração; reinicialização revoga sessões, e múltiplos workers/instâncias exigiriam armazenamento compartilhado não incluído.
-
-As rotas HTML e JSON sob `/dashboard` exigem sessão; páginas não autenticadas redirecionam ao login e JSON retorna 401. A API REST existente continua protegida por `X-API-Key`, independente da autenticação de operador. O navegador não recebe essa chave, o segredo de entrada do n8n, dados de configuração ou senha/hash. Headers CSP, nosniff, frame options, Referrer-Policy e Permissions-Policy são aplicados ao painel. Templates escapam conteúdo e scripts usam `textContent`/Clipboard API, sem `innerHTML` para mensagens ou respostas Gemini. O valor de busca `q` é redigido nos access logs Uvicorn para não registrar nomes, e-mails ou trechos da mensagem pesquisada.
-
-A listagem REST ganhou filtros opcionais retrocompatíveis `department`, `q` e `sort=created_at_asc|created_at_desc`, além dos filtros/paginação existentes. A pesquisa compara nome, e-mail, mensagem original e resumo com parâmetros SQLAlchemy e caracteres curingas escapados; páginas têm limite 100 e offset máximo 1.000.000. Dashboard usa agregações `COUNT/GROUP BY` no PostgreSQL e consulta somente oito itens recentes, sem carregar a tabela inteira.
-
-A criação do frontend percorre navegador → rota web autenticada → webhook n8n de produção → API REST → Gemini/PostgreSQL. A camada web envia `X-SmartDesk-Webhook-Key` (credencial já existente) e `Idempotency-Key`; não usa `N8N_API_KEY` como autenticação de entrada. Timeout total da chamada web é 105 s, abaixo dos 120 s do node HTTP Request. Não há retries automáticos; timeout pode representar resultado desconhecido e a repetição manual preserva a chave. Uma operação alterada inicia uma chave nova. URL/segredo ausentes produzem 503 sem chamada. O export n8n não foi alterado/reimportado e a credencial existente não foi modificada.
-
-Leitura de tickets, métricas e mudança de status chamam diretamente serviços existentes; o ator de status vem da sessão. A transação e os eventos permanecem no `TicketService`. A resposta de criação valida o retorno do webhook e mostra classificação, resposta sugerida e destino lógico. Destino não significa notificação; resposta requer revisão humana.
-
-O estado do PostgreSQL na página Sistema é uma consulta real. Modelo/chave Gemini e URL/segredo webhook aparecem apenas como configurados/não configurados; não são feitos testes pagos ao Gemini ou criação de webhook para healthcheck. O endpoint `/health` permanece público e sua informação Gemini também não confirma disponibilidade.
-
-## Migração e dados históricos
-
-A migração inicial cria exclusivamente tabelas e tipos PostgreSQL; não copia dados de Google Sheets. A planilha e credenciais locais não são excluídas ou revogadas e podem ser mantidas como backup externo. Importar dados históricos requer proposta e aprovação separadas.
-
-## Testes
-
-Unit tests usam Gemini fake para não chamar o provedor. Testes de banco rodam contra PostgreSQL real isolado em serviço profile test e verificam constraints, FK, rollback, filtros, paginação, transações, idempotência sequencial/concorrente, health e statement timeout. A fixture só limpa tabelas se APP_ENV=test e o banco termina em _test.
+O resumo deve manter fatos enviados; sugestões são para revisão humana e podem ser genéricas ou conter erro. A interface não envia a resposta ao cliente. A análise de qualidade V3 foi feita em amostra pequena e não teve revisão humana independente.

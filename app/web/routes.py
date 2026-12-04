@@ -6,7 +6,7 @@ import hmac
 from pathlib import Path
 from uuid import UUID
 
-from argon2.exceptions import Argon2Error
+from argon2.exceptions import Argon2Error, InvalidHash
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -133,7 +133,9 @@ async def login_submit(request: Request) -> HTMLResponse:
         password_matches = PASSWORD_HASHER.verify(
             settings.smartdesk_operator_password_hash, submitted_password
         )
-    except Argon2Error:
+    except (Argon2Error, InvalidHash, TypeError, ValueError):
+        # Invalid configuration must not become an authentication bypass or HTTP 500.
+        # auth_is_configured performs the same validation before reaching this block.
         password_matches = False
 
     if not (username_matches and password_matches):

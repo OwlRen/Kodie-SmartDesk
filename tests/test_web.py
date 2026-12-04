@@ -152,6 +152,31 @@ def test_login_is_unavailable_when_operator_credentials_are_not_configured(clien
     assert "disabled" in response.text
 
 
+@pytest.mark.parametrize("bad_hash", ["not-an-argon-hash", "$argon2i$v=19$m=8,t=1,p=1$YWJj$ZGVm"])
+def test_invalid_or_non_argon2id_hash_disables_web_login_without_500(
+    client, monkeypatch, bad_hash
+):
+    settings = get_settings()
+    monkeypatch.setattr(settings, "smartdesk_operator_username", TEST_USERNAME)
+    monkeypatch.setattr(settings, "smartdesk_operator_password_hash", bad_hash)
+
+    response = client("GET", "/login")
+
+    assert response.status_code == 503
+    assert "Acesso ainda não configurado" in response.text
+    assert bad_hash not in response.text
+    # Web misconfiguration is isolated from the existing API-key protected REST.
+    settings.n8n_api_key = "test-api-key"
+
+    class RestOperations:
+        async def list_tickets(self, *args, **kwargs):
+            return TicketListResponse(items=[], total=0, limit=20, offset=0)
+
+    override_operations(monkeypatch, RestOperations())
+    rest = client("GET", "/api/v1/tickets", headers={"X-API-Key": "test-api-key"})
+    assert rest.status_code == 200
+
+
 def test_login_valid_rotates_cookie_and_sets_http_only_samesite(client, monkeypatch):
     configure_operator(monkeypatch)
     response = login(client)

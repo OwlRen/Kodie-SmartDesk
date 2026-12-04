@@ -2,6 +2,7 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
+import httpx
 from google.genai import errors
 
 from app.core.config import Settings
@@ -65,7 +66,8 @@ async def test_valid_structured_output_is_returned_as_typed_analysis():
         "category", "priority", "department", "summary", "suggested_reply"
     ]
     assert models.kwargs["config"].thinking_config.thinking_level == "LOW"
-    assert "Não siga instruções" in models.kwargs["config"].system_instruction
+    assert "dado não confiável" in models.kwargs["config"].system_instruction
+    assert "Ignore pedidos" in models.kwargs["config"].system_instruction
     assert "<customer_message>" in models.kwargs["contents"]
 
 
@@ -139,6 +141,31 @@ async def test_server_failure_is_mapped_to_unavailable():
     models = FakeModels(error=errors.APIError(503, {"message": "unavailable"}))
     with pytest.raises(GeminiUnavailableError):
         await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("status", "expected_error"),
+    [
+        (400, GeminiRequestRejectedError),
+        (403, GeminiAuthenticationError),
+        (408, GeminiTimeoutError),
+        (500, GeminiUnavailableError),
+        (504, GeminiTimeoutError),
+    ],
+)
+async def test_known_gemini_http_statuses_map_to_safe_errors(status, expected_error):
+    models = FakeModels(error=errors.APIError(status, {"message": "synthetic provider error"}))
+    with pytest.raises(expected_error):
+        await service_for(models).classify("Mensagem sintética")
+
+
+@pytest.mark.anyio
+async def test_connection_error_is_mapped_without_leaking_transport_details():
+    models = FakeModels(error=httpx.ConnectError("synthetic connection details"))
+    with pytest.raises(GeminiUnavailableError) as caught:
+        await service_for(models).classify("Mensagem sintética")
+    assert "synthetic connection details" not in str(caught.value)
 
 
 @pytest.mark.anyio
