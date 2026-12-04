@@ -6,8 +6,9 @@ from pydantic import ValidationError
 
 from app.api.dependencies import get_ticket_operations
 from app.core.config import get_settings
-from app.core.exceptions import ServiceUnavailableError
 from app.main import app
+from app.services.gemini_service import GeminiRequestRejectedError
+from app.services.ticket_service import IdempotencyConflictError
 from app.schemas.ticket import (
     TicketCategory,
     TicketDepartment,
@@ -28,15 +29,25 @@ def test_root_returns_application_metadata(client):
     assert response.json()["version"] == "1.0.0"
 
 
-def test_health_reports_sheets_not_configured_yet(client, monkeypatch):
+def test_health_reports_postgresql_unavailable(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "gemini_api_key", "")
-    monkeypatch.setattr(get_settings(), "google_sheets_spreadsheet_id", "")
+
+    class UnhealthyDatabase:
+        async def health_check(self):
+            from app.services.ticket_service import DatabaseUnavailableError
+
+            raise DatabaseUnavailableError()
+
+    async def provide_operations():
+        return UnhealthyDatabase()
+
+    monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, provide_operations)
     response = client("GET", "/health")
     assert response.status_code == 200
     assert response.json() == {
         "status": "degraded",
         "components": {
-            "api": "ok", "gemini": "not_configured", "google_sheets": "not_configured"
+            "api": "ok", "gemini": "not_configured", "postgresql": "unavailable"
         },
     }
 
@@ -58,14 +69,73 @@ def test_ticket_request_rejects_invalid_email():
 def test_ticket_routes_report_missing_integrations(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "n8n_api_key", "test-secret")
     async def no_integrations():
-        raise ServiceUnavailableError("Gemini e Google Sheets")
+        from app.services.ticket_service import DatabaseUnavailableError
+
+        raise DatabaseUnavailableError()
 
     monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, no_integrations)
     response = client(
         "GET", "/api/v1/tickets", headers={"X-API-Key": "test-secret"}
     )
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "service_unavailable"
+    assert response.json()["error"]["code"] == "database_unavailable"
+
+
+def test_gemini_bad_request_is_returned_as_structured_error_not_http_500(
+    client, monkeypatch
+):
+    monkeypatch.setattr(get_settings(), "n8n_api_key", "test-secret")
+
+    class FailingOperations:
+        async def analyze(self, request, key):
+            raise GeminiRequestRejectedError()
+
+    async def provide_operations():
+        return FailingOperations()
+
+    monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, provide_operations)
+    response = client(
+        "POST",
+        "/api/v1/tickets/analyze",
+        headers={"X-API-Key": "test-secret", "Idempotency-Key": "bad-request-regression"},
+        json={
+            "customer_name": "Teste sintético",
+            "customer_email": "qa@example.com",
+            "message": "Solicitação de regressão sem dados reais.",
+        },
+    )
+    assert response.status_code == 502
+    assert response.json() == {
+        "error": {
+            "code": "gemini_request_rejected",
+            "message": "O Gemini rejeitou a solicitação de classificação.",
+        }
+    }
+
+
+def test_idempotency_content_conflict_is_returned_as_http_409(client, monkeypatch):
+    monkeypatch.setattr(get_settings(), "n8n_api_key", "test-secret")
+
+    class ConflictingOperations:
+        async def analyze(self, request, key):
+            raise IdempotencyConflictError()
+
+    async def provide_operations():
+        return ConflictingOperations()
+
+    monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, provide_operations)
+    response = client(
+        "POST",
+        "/api/v1/tickets/analyze",
+        headers={"X-API-Key": "test-secret", "Idempotency-Key": "conflict-test"},
+        json={
+            "customer_name": "QA Sintético",
+            "customer_email": "qa@example.com",
+            "message": "Mensagem sintética de teste.",
+        },
+    )
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "idempotency_key_conflict"
 
 
 def test_ticket_api_complete_flow_and_idempotency(client, monkeypatch):
@@ -88,14 +158,16 @@ def test_ticket_api_complete_flow_and_idempotency(client, monkeypatch):
     )
 
     class FakeOperations:
-        sheets = object()
         idempotency_keys = []
 
         async def analyze(self, request, key):
             self.idempotency_keys.append(key)
             return ticket
 
-        async def list_tickets(self, category, priority, status, limit, offset):
+        async def list_tickets(
+            self, category, priority, status, limit, offset,
+            department=None, query=None, sort="created_at_desc",
+        ):
             assert category == TicketCategory.DUVIDA
             return TicketListResponse(items=[ticket], total=1, limit=limit, offset=offset)
 
@@ -150,52 +222,44 @@ def test_ticket_api_complete_flow_and_idempotency(client, monkeypatch):
     assert history.json()["items"][0]["event_type"] == "ticket_created"
 
 
-def test_health_is_degraded_when_gemini_is_missing_even_if_sheets_are_healthy(
-    client, monkeypatch
-):
+def test_health_reports_database_and_does_not_claim_gemini_availability(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "gemini_api_key", "")
-    monkeypatch.setattr(get_settings(), "google_sheets_spreadsheet_id", "configured")
-    monkeypatch.setattr(get_settings(), "google_service_account_file", "/tmp/fake.json")
 
-    class HealthySheets:
-        def health_check(self):
+    class HealthyDatabase:
+        async def health_check(self):
             return True
 
     class Operations:
-        sheets = HealthySheets()
+        async def health_check(self):
+            return await HealthyDatabase().health_check()
 
     async def provide_operations():
         return Operations()
 
     monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, provide_operations)
-    from pathlib import Path
-
-    monkeypatch.setattr(Path, "is_file", lambda self: True)
     response = client("GET", "/health")
     assert response.status_code == 200
-    assert response.json()["status"] == "degraded"
-    assert response.json()["components"]["google_sheets"] == "ok"
+    assert response.json()["status"] == "ok"
+    assert response.json()["components"]["postgresql"] == "ok"
+    assert response.json()["components"]["gemini"] == "not_configured"
 
 
 def test_health_is_ok_when_required_integrations_are_configured(client, monkeypatch):
     monkeypatch.setattr(get_settings(), "gemini_api_key", "configured")
-    monkeypatch.setattr(get_settings(), "google_sheets_spreadsheet_id", "configured")
-    monkeypatch.setattr(get_settings(), "google_service_account_file", "/tmp/fake.json")
 
-    class HealthySheets:
-        def health_check(self):
+    class HealthyDatabase:
+        async def health_check(self):
             return True
 
     class Operations:
-        sheets = HealthySheets()
+        async def health_check(self):
+            return await HealthyDatabase().health_check()
 
     async def provide_operations():
         return Operations()
 
     monkeypatch.setitem(app.dependency_overrides, get_ticket_operations, provide_operations)
-    from pathlib import Path
-
-    monkeypatch.setattr(Path, "is_file", lambda self: True)
     response = client("GET", "/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+    assert response.json()["components"]["gemini"] == "configured"

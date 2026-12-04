@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import icon %}
+{% block title %}Atendimento indisponível{% endblock %}
+{% block breadcrumb %}Atendimento{% endblock %}
+{% block page_title %}Não foi possível abrir o atendimento{% endblock %}
+{% block page_subtitle %}{{ error_message }}{% endblock %}
+{% block content %}<section class="panel"><p>{{ error_message }}</p><a class="button button--primary" href="/dashboard/tickets">Voltar à lista</a></section>{% endblock %}

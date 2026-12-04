@@ -9,6 +9,7 @@ from app.api.dependencies import TicketOperations, get_ticket_operations
 from app.core.security import require_api_key
 from app.schemas.ticket import (
     TicketCategory,
+    TicketDepartment,
     TicketEventResponse,
     TicketListResponse,
     TicketPriority,
@@ -43,10 +44,19 @@ async def list_tickets(
     category: TicketCategory | None = None,
     priority: TicketPriority | None = None,
     status: TicketStatus | None = None,
+    department: TicketDepartment | None = None,
+    q: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+    sort: Annotated[str, Query(pattern="^created_at_(asc|desc)$")] = "created_at_desc",
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=1_000_000)] = 0,
 ) -> TicketListResponse:
-    return await operations.list_tickets(category, priority, status, limit, offset)
+    query = q.strip() if q is not None else None
+    if query == "":
+        query = None
+    return await operations.list_tickets(
+        category, priority, status, limit, offset,
+        department=department, query=query, sort=sort,
+    )
 
 
 @router.get("/{ticket_id}", response_model=TicketResponse)

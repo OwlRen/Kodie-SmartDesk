@@ -14,15 +14,14 @@ from app.schemas.ticket import (
     TicketResponse,
     TicketStatus,
     TicketStatusUpdate,
+    TicketDepartment,
 )
 from app.services.gemini_service import GeminiService
-from app.services.google_sheets_service import GoogleSheetsService
+from app.db.session import get_session_factory
 from app.services.ticket_service import TicketService
 
 
 class TicketOperations(Protocol):
-    sheets: GoogleSheetsService
-
     async def analyze(
         self, request: TicketRequest, idempotency_key: str | None
     ) -> TicketResponse: ...
@@ -34,7 +33,12 @@ class TicketOperations(Protocol):
         status: TicketStatus | None,
         limit: int,
         offset: int,
+        department: TicketDepartment | None = None,
+        query: str | None = None,
+        sort: str = "created_at_desc",
     ) -> TicketListResponse: ...
+
+    async def dashboard_metrics(self) -> dict: ...
 
     async def get_ticket(self, ticket_id: UUID) -> TicketResponse: ...
 
@@ -44,12 +48,16 @@ class TicketOperations(Protocol):
 
     async def get_events(self, ticket_id: UUID) -> TicketEventResponse: ...
 
+    async def health_check(self) -> bool: ...
+
 
 @lru_cache
 def _build_ticket_operations() -> TicketService:
     settings: Settings = get_settings()
-    sheets = GoogleSheetsService(settings=settings)
-    return TicketService(gemini=GeminiService(settings=settings), sheets=sheets)
+    return TicketService(
+        gemini=GeminiService(settings=settings),
+        session_factory=get_session_factory(),
+    )
 
 
 async def get_ticket_operations() -> TicketOperations:

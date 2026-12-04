@@ -6,67 +6,44 @@
         "httpMethod": "POST",
         "path": "smartdesk-ai",
         "responseMode": "responseNode",
-        "options": {}
+        "options": {},
+        "authentication": "headerAuth"
       },
       "id": "bed7d968-93f5-49a9-bd78-a327c1b6a0ce",
       "name": "Webhook",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2.1,
-      "position": [240, 400],
+      "position": [
+        240,
+        400
+      ],
       "webhookId": "446393fb-dd1a-4c69-bd15-b2b6cda0e421",
-      "notes": "Antes de expor este webhook, configure autenticação de entrada no node ou na camada de proxy."
+      "notes": "Autenticação de entrada obrigatória via credencial HTTP Header Auth separada. Após importar, crie uma credencial própria com o cabeçalho X-SmartDesk-Webhook-Key e vincule-a aqui. Não reutilize a chave X-API-Key da FastAPI."
     },
     {
       "parameters": {
-        "mode": "manual",
-        "assignments": {
-          "assignments": [
-            {
-              "id": "2a51dd56-5865-4e4e-86a0-a8be4968a9e2",
-              "name": "customer_name",
-              "value": "={{ $json.body ? $json.body.customer_name : $json.customer_name }}",
-              "type": "string"
-            },
-            {
-              "id": "12bb09ad-5544-4910-b5e1-4a5aa2a0c1c6",
-              "name": "customer_email",
-              "value": "={{ $json.body ? $json.body.customer_email : $json.customer_email }}",
-              "type": "string"
-            },
-            {
-              "id": "c9f10a9a-9af2-4cb5-a9f0-814d9ddbbd99",
-              "name": "message",
-              "value": "={{ $json.body ? $json.body.message : $json.message }}",
-              "type": "string"
-            },
-            {
-              "id": "56359806-1d83-4284-bb55-8ecbbd404d65",
-              "name": "idempotency_key",
-              "value": "={{ ($json.body && ($json.body.event_id || $json.body.idempotency_key)) || $json.event_id || $json.idempotency_key || $execution.id }}",
-              "type": "string"
-            }
-          ]
-        },
-        "includeOtherFields": false,
-        "options": {}
+        "mode": "runOnceForAllItems",
+        "jsCode": "const raw = $input.first().json ?? {};\nconst body = raw.body && typeof raw.body === 'object' && !Array.isArray(raw.body) ? raw.body : raw;\nconst headers = raw.headers && typeof raw.headers === 'object' ? raw.headers : {};\nconst idempotencyHeaderName = Object.keys(headers).find((name) => name.toLowerCase() === 'idempotency-key');\nconst keyCandidates = [idempotencyHeaderName ? headers[idempotencyHeaderName] : undefined, body.idempotency_key, body.event_id];\nconst suppliedKey = keyCandidates.find((value) => typeof value === 'string' && value.trim().length > 0);\nconst clean = (value) => typeof value === 'string' ? value.trim() : '';\nconst customer_name = clean(body.customer_name);\nconst customer_email = clean(body.customer_email);\nconst message = clean(body.message);\nconst errors = [];\nif (!customer_name) errors.push('customer_name é obrigatório.');\nelse if (customer_name.length > 120) errors.push('customer_name deve ter no máximo 120 caracteres.');\nif (!customer_email) errors.push('customer_email é obrigatório.');\nelse if (customer_email.length > 320 || !/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(customer_email)) errors.push('customer_email deve ser um e-mail válido.');\nif (!message) errors.push('message é obrigatória.');\nelse if (message.length > 5000) errors.push('message deve ter no máximo 5000 caracteres.');\nconst key = typeof suppliedKey === 'string' ? suppliedKey.trim() : '';\nif (!key) errors.push('Envie Idempotency-Key no cabeçalho, idempotency_key ou event_id no corpo.');\nelse if (key.length > 200) errors.push('Idempotency-Key deve ter no máximo 200 caracteres.');\nreturn [{ json: {\n  valid: errors.length === 0,\n  validation_message: errors.join(' '),\n  customer_name,\n  customer_email,\n  message,\n  idempotency_key: key,\n} }];"
       },
       "id": "4c98f6b7-53f5-4c2d-9c6a-6f73c92edce4",
       "name": "Edit Fields — preparar entrada",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [460, 400]
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        460,
+        400
+      ],
+      "notes": "Normaliza e valida nome, e-mail, mensagem e chave antes de chamar a API. Precedência da chave: cabeçalho Idempotency-Key, body.idempotency_key, body.event_id. A chave é obrigatória para que retries em execuções distintas reutilizem o mesmo identificador."
     },
     {
       "parameters": {
         "method": "POST",
         "url": "http://api:8000/api/v1/tickets/analyze",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
-            {
-              "name": "X-API-Key",
-              "value": "COLOQUE_AQUI_O_MESMO_N8N_API_KEY_DO_FASTAPI"
-            },
             {
               "name": "Idempotency-Key",
               "value": "={{ $json.idempotency_key }}"
@@ -77,16 +54,26 @@
         "specifyBody": "json",
         "jsonBody": "={{ { customer_name: $json.customer_name, customer_email: $json.customer_email, message: $json.message } }}",
         "options": {
-          "timeout": 30000
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 120000
         }
       },
       "id": "34ac39ce-646c-4cae-b5b0-533221427bef",
       "name": "HTTP Request — analisar ticket",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
-      "position": [700, 400],
+      "position": [
+        700,
+        400
+      ],
       "onError": "continueErrorOutput",
-      "notes": "URL padrão para Docker Compose. Altere a URL se o n8n e o FastAPI estiverem fora da mesma rede Docker. Substitua o placeholder da API key antes de executar."
+      "notes": "Usa a rede Docker do Compose e uma credencial HTTP Header Auth própria para X-API-Key, distinta da credencial de entrada do Webhook. Após importar, vincule a credencial que contém o mesmo segredo definido em N8N_API_KEY na API. Nenhum segredo é exportado. Reutiliza a Idempotency-Key recebida para retries/replays. Timeout de 120 s cobre o limite de 60 s do Gemini, o orçamento de conexão/consultas PostgreSQL e margem operacional."
     },
     {
       "parameters": {
@@ -99,12 +86,12 @@
           },
           "conditions": [
             {
-              "id": "5418af73-5fb8-49bb-9cd6-bcc5d10274be",
-              "leftValue": "={{ $json.id }}",
-              "rightValue": "",
+              "id": "b1a24fef-e4cc-4cd8-92bf-220db4b62f7b",
+              "leftValue": "={{ $json.api_ok ? 'true' : 'false' }}",
+              "rightValue": "true",
               "operator": {
                 "type": "string",
-                "operation": "exists"
+                "operation": "equals"
               }
             }
           ],
@@ -116,7 +103,10 @@
       "name": "IF — análise concluída",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
-      "position": [930, 400]
+      "position": [
+        1160,
+        280
+      ]
     },
     {
       "parameters": {
@@ -125,8 +115,22 @@
           "values": [
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "financeiro", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "financeiro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -134,8 +138,22 @@
             },
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "logistica", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "logistica",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -143,8 +161,22 @@
             },
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "suporte", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "suporte",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -152,8 +184,22 @@
             },
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "comercial", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "comercial",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -161,8 +207,22 @@
             },
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "atendimento", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "atendimento",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -170,8 +230,22 @@
             },
             {
               "conditions": {
-                "options": {"caseSensitive": false, "leftValue": "", "typeValidation": "strict", "version": 2},
-                "conditions": [{"leftValue": "={{ $json.department }}", "rightValue": "outro", "operator": {"type": "string", "operation": "equals"}}],
+                "options": {
+                  "caseSensitive": false,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.department }}",
+                    "rightValue": "outro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
                 "combinator": "and"
               },
               "renameOutput": true,
@@ -188,97 +262,503 @@
       "name": "Switch — departamento",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
-      "position": [1160, 280]
+      "position": [
+        1160,
+        280
+      ]
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "8c47fded-269b-49b6-9f9c-1307a4604588", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_FINANCEIRO", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8c47fded-269b-49b6-9f9c-1307a4604588",
+              "name": "routing_destination",
+              "value": "rota_interna:financeiro",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "92588bf7-8c8b-45cf-aa72-8af9e54f480a",
-      "name": "Destino configurável — financeiro",
+      "name": "Encaminhamento lógico — financeiro",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, -20],
-      "notes": "Placeholder de roteamento. Não envia notificação. Configure o destino do setor."
+      "position": [
+        1630,
+        -20
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "125cd0ce-5f3c-480c-a7ea-322a56e11648", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_LOGISTICA", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "125cd0ce-5f3c-480c-a7ea-322a56e11648",
+              "name": "routing_destination",
+              "value": "rota_interna:logistica",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "e801477f-5fa7-4338-b3bc-24cebef591e8",
-      "name": "Destino configurável — logística",
+      "name": "Encaminhamento lógico — logistica",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, 100],
-      "notes": "Placeholder de roteamento. Não envia notificação. Configure o destino do setor."
+      "position": [
+        1630,
+        100
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "d110a23f-d9de-4818-813a-a95d11fb036c", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_SUPORTE", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "d110a23f-d9de-4818-813a-a95d11fb036c",
+              "name": "routing_destination",
+              "value": "rota_interna:suporte",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "26cf904a-e0cb-49b4-aa17-047160dd3e1e",
-      "name": "Destino configurável — suporte",
+      "name": "Encaminhamento lógico — suporte",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, 220],
-      "notes": "Placeholder de roteamento. Não envia notificação. Configure o destino do setor."
+      "position": [
+        1630,
+        220
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "dc9d3e9d-b01c-4652-9a43-cb503ec8ced5", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_COMERCIAL", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "dc9d3e9d-b01c-4652-9a43-cb503ec8ced5",
+              "name": "routing_destination",
+              "value": "rota_interna:comercial",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "47d16e35-c19d-4608-8e9a-4540e6aef8ac",
-      "name": "Destino configurável — comercial",
+      "name": "Encaminhamento lógico — comercial",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, 340],
-      "notes": "Placeholder de roteamento. Não envia notificação. Configure o destino do setor."
+      "position": [
+        1630,
+        340
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "c3e04414-7964-49e6-9888-26efb8126df1", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_ATENDIMENTO", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c3e04414-7964-49e6-9888-26efb8126df1",
+              "name": "routing_destination",
+              "value": "rota_interna:atendimento",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "3cd0e39c-20d2-44be-819a-6a692dddf14f",
-      "name": "Destino configurável — atendimento",
+      "name": "Encaminhamento lógico — atendimento",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, 460],
-      "notes": "Placeholder de roteamento. Não envia notificação. Configure o destino do setor."
+      "position": [
+        1630,
+        460
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
-      "parameters": {"mode": "manual", "assignments": {"assignments": [{"id": "cc2dd57f-2390-4d1e-9cd8-6de96e52b52b", "name": "routing_destination", "value": "CONFIGURAR_DESTINO_OUTRO", "type": "string"}]}, "includeOtherFields": true, "options": {}},
+      "parameters": {
+        "mode": "manual",
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cc2dd57f-2390-4d1e-9cd8-6de96e52b52b",
+              "name": "routing_destination",
+              "value": "rota_interna:outro",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
       "id": "4f6e3ad9-daa8-44e9-a91e-6478c95b06ea",
-      "name": "Destino configurável — outro",
+      "name": "Encaminhamento lógico — outro",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
-      "position": [1400, 580],
-      "notes": "Placeholder de roteamento. Recebe o departamento outro e o fallback do Switch. Não envia notificação."
+      "position": [
+        1630,
+        580
+      ],
+      "notes": "Marca a rota lógica do departamento na resposta. Não envia e-mail, mensagem nem notificação externa; a integração externa depende de configuração posterior."
     },
     {
       "parameters": {
         "respondWith": "json",
-        "responseBody": "={{ $json.id ? { id: $json.id, category: $json.category, priority: $json.priority, department: $json.department, summary: $json.summary, suggested_reply: $json.suggested_reply, routing_destination: $json.routing_destination, suggested_reply_is_for_human_review: true } : { error: { code: ($json.error && $json.error.code) || 'analysis_failed', message: ($json.error && $json.error.message) || $json.message || 'Não foi possível analisar a solicitação.' } } }}",
+        "responseBody": "={{ { id: $json.id, category: $json.category, priority: $json.priority, department: $json.department, summary: $json.summary, suggested_reply: $json.suggested_reply, routing_destination: $json.routing_destination, suggested_reply_is_for_human_review: true } }}",
         "options": {
-          "responseCode": "={{ $json.id ? 200 : (($json.error && ($json.error.httpCode || $json.error.statusCode)) || 502) }}"
+          "responseCode": 201
         }
       },
       "id": "9b411cd7-6d0f-4af6-b5bb-a62b550a311d",
       "name": "Respond to Webhook",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.4,
-      "position": [1660, 400]
+      "position": [
+        1910,
+        280
+      ],
+      "notes": "Devolve o ticket persistido pela API; a resposta sugerida é para revisão humana e não é enviada ao cliente."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const response = $input.first().json ?? {};\nconst status = Number(response.statusCode ?? 0);\nconst body = response.body && typeof response.body === 'object' ? response.body : {};\nconst error = body.error && typeof body.error === 'object' ? body.error : {};\nconst ticket = body;\nconst validDepartments = ['financeiro', 'logistica', 'suporte', 'comercial', 'atendimento', 'outro'];\nif (status >= 200 && status < 300 && typeof ticket.id === 'string' && validDepartments.includes(ticket.department)) {\n  return [{ json: { ...ticket, api_ok: true } }];\n}\nconst responseStatus = status >= 400 && status <= 599 ? status : 502;\nconst fallbackMessages = {\n  401: 'A credencial entre n8n e a API é inválida ou está ausente.',\n  422: 'A API rejeitou os dados enviados. Revise nome, e-mail e mensagem.',\n  503: 'A API ou uma integração necessária está indisponível.',\n  504: 'A análise excedeu o tempo limite.',\n};\nreturn [{ json: {\n  api_ok: false,\n  http_status: responseStatus,\n  error_code: typeof error.code === 'string' ? error.code : 'upstream_error',\n  error_message: typeof error.message === 'string' ? error.message : (fallbackMessages[responseStatus] || 'A API não conseguiu processar a solicitação.'),\n} }];"
+      },
+      "id": "624a697d-9309-475d-bccd-d781963fa314",
+      "name": "Normalizar resposta da API",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        930,
+        280
+      ],
+      "notes": "Preserva status HTTP e converte a resposta do FastAPI em sucesso ou erro seguro."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const item = $input.first().json ?? {};\nconst error = item.error;\nconst detail = typeof error === 'string' ? error : (error?.message || error?.description || '');\nconst timeout = /timeout|timed out|etimedout|aborted/i.test(String(detail));\nreturn [{ json: {\n  http_status: timeout ? 504 : 503,\n  error_code: timeout ? 'upstream_timeout' : 'api_unavailable',\n  error_message: timeout ? 'A API excedeu o tempo limite. Tente novamente usando a mesma Idempotency-Key.' : 'Não foi possível conectar à API. Tente novamente usando a mesma Idempotency-Key.',\n} }];"
+      },
+      "id": "fc36bb31-7cae-4e51-afc6-4f65c8fd2b12",
+      "name": "Tratar falha de conexão",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        930,
+        620
+      ],
+      "notes": "Retorna erro seguro sem expor detalhes internos ou dados do cliente."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e3f7bd37-95a3-4893-ac3b-5ecc944ef1a4",
+              "leftValue": "={{ $json.valid ? 'true' : 'false' }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "aa458c09-9cc7-46a4-b54f-6d41b0593584",
+      "name": "IF — entrada válida",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        680,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: { code: 'validation_error', message: $json.validation_message || 'Os dados enviados são inválidos.' } } }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "05089a76-8b6b-4e98-a3c1-9bc913cc2cae",
+      "name": "Responder — entrada inválida",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        930,
+        500
+      ],
+      "notes": "Retorna 422 sem chamar a API."
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { error: { code: $json.error_code || 'upstream_error', message: $json.error_message || 'Não foi possível processar a solicitação.' } } }}",
+        "options": {
+          "responseCode": "={{ $json.http_status || 502 }}"
+        }
+      },
+      "id": "c72aaaa9-4d24-4ca4-b871-e6a475273492",
+      "name": "Responder — falha de processamento",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1160,
+        620
+      ],
+      "notes": "Propaga os status HTTP de erro da API e mapeia falhas de conexão para 503 ou 504."
     }
   ],
   "connections": {
-    "Webhook": {"main": [[{"node": "Edit Fields — preparar entrada", "type": "main", "index": 0}]]},
-    "Edit Fields — preparar entrada": {"main": [[{"node": "HTTP Request — analisar ticket", "type": "main", "index": 0}]]},
-    "HTTP Request — analisar ticket": {"main": [[{"node": "IF — análise concluída", "type": "main", "index": 0}], [{"node": "IF — análise concluída", "type": "main", "index": 0}]]},
-    "IF — análise concluída": {"main": [[{"node": "Switch — departamento", "type": "main", "index": 0}], [{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Switch — departamento": {"main": [
-      [{"node": "Destino configurável — financeiro", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — logística", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — suporte", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — comercial", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — atendimento", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — outro", "type": "main", "index": 0}],
-      [{"node": "Destino configurável — outro", "type": "main", "index": 0}]
-    ]},
-    "Destino configurável — financeiro": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Destino configurável — logística": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Destino configurável — suporte": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Destino configurável — comercial": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Destino configurável — atendimento": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]},
-    "Destino configurável — outro": {"main": [[{"node": "Respond to Webhook", "type": "main", "index": 0}]]}
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields — preparar entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Edit Fields — preparar entrada": {
+      "main": [
+        [
+          {
+            "node": "IF — entrada válida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — entrada válida": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request — analisar ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder — entrada inválida",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request — analisar ticket": {
+      "main": [
+        [
+          {
+            "node": "Normalizar resposta da API",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tratar falha de conexão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar resposta da API": {
+      "main": [
+        [
+          {
+            "node": "IF — análise concluída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tratar falha de conexão": {
+      "main": [
+        [
+          {
+            "node": "Responder — falha de processamento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF — análise concluída": {
+      "main": [
+        [
+          {
+            "node": "Switch — departamento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder — falha de processamento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch — departamento": {
+      "main": [
+        [
+          {
+            "node": "Encaminhamento lógico — financeiro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — logistica",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — suporte",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — comercial",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — atendimento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — outro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Encaminhamento lógico — outro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — financeiro": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — logistica": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — suporte": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — comercial": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — atendimento": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encaminhamento lógico — outro": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
   },
   "active": false,
   "settings": {

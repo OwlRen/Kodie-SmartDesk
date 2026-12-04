@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import icon, status_badge %}
+{% block title %}Ticket {{ ticket.id }}{% endblock %}
+{% block breadcrumb %}<a href="/dashboard/tickets">Atendimentos</a>{{ icon('chevron', 14) }}Detalhes{% endblock %}
+{% block page_title %}Detalhes do atendimento{% endblock %}
+{% block page_subtitle %}Mensagem, classificação e histórico do ticket.{% endblock %}
+{% block page_action %}<a class="button button--quiet" href="/dashboard/tickets">{{ icon('chevron', 17, 'icon--left') }}<span>Voltar à lista</span></a>{% endblock %}
+{% block content %}
+<div class="detail-layout">
+  <div class="detail-main">
+    <section class="panel detail-panel"><div class="panel__heading"><div><h2>Resumo do atendimento</h2><p class="ticket-id">ID <code>{{ ticket.id }}</code></p></div>{{ status_badge(ticket.status.value) }}</div>
+      <dl class="detail-grid"><div><dt>Cliente</dt><dd>{{ ticket.customer_name }}</dd></div><div><dt>E-mail</dt><dd><a href="mailto:{{ ticket.customer_email }}">{{ ticket.customer_email }}</a></dd></div><div><dt>Categoria</dt><dd>{{ ticket.category.value|capitalize }}</dd></div><div><dt>Prioridade</dt><dd>{{ ticket.priority.value|capitalize }}</dd></div><div><dt>Departamento</dt><dd>{{ ticket.department.value|replace('_', ' ')|capitalize }}</dd></div><div><dt>Status</dt><dd>{{ ticket.status.value|replace('_', ' ')|capitalize }}</dd></div><div><dt>Criado em</dt><dd><time datetime="{{ ticket.created_at.isoformat() }}">{{ ticket.created_at.strftime('%d/%m/%Y %H:%M:%S') }}</time></dd></div><div><dt>Atualizado em</dt><dd><time datetime="{{ ticket.updated_at.isoformat() }}">{{ ticket.updated_at.strftime('%d/%m/%Y %H:%M:%S') }}</time></dd></div></dl>
+      <div class="detail-section"><h3>Mensagem original</h3><p class="detail-message">{{ ticket.original_message }}</p></div>
+      <div class="detail-section"><h3>Resumo da análise</h3><p class="detail-message">{{ ticket.summary }}</p></div>
+    </section>
+    <section class="panel response-panel"><div class="panel__heading"><div><h2>Resposta sugerida</h2><p>Conteúdo preparado para revisão humana.</p></div><button class="button button--quiet button--small" type="button" data-copy-reply data-reply="{{ ticket.suggested_reply }}">{{ icon('copy', 16) }}<span>Copiar</span></button></div><p class="detail-message suggested-reply">{{ ticket.suggested_reply }}</p><p class="form-status" data-copy-status role="status" aria-live="polite"></p><p class="human-review-note">{{ icon('alert', 16) }}<span><strong>Resposta gerada por inteligência artificial. Revise antes de enviar ao cliente.</strong> Nenhuma mensagem será enviada automaticamente.</span></p></section>
+  </div>
+  <aside class="panel status-panel"><div class="panel__heading"><div><h2>Status do ticket</h2><p>As transições são validadas pela regra de negócio.</p></div></div>
+    <form data-status-form data-ticket-id="{{ ticket.id }}"><label for="ticket-status">Novo status</label><select id="ticket-status" name="status">{% for item in statuses %}<option value="{{ item.value }}" {% if item == ticket.status %}selected{% endif %}>{{ item.value|replace('_', ' ')|capitalize }}</option>{% endfor %}</select><label class="form-field-label" for="status-description">Observação (opcional)</label><textarea id="status-description" name="description" maxlength="500" rows="3"></textarea><button class="button button--primary button--full" type="submit">Atualizar status</button><p class="form-status" data-status-message role="status" aria-live="polite"></p></form>
+    <p class="form-note">A alteração e os eventos de auditoria são persistidos na mesma transação.</p>
+  </aside>
+</div>
+<section class="panel timeline-panel"><div class="panel__heading"><div><h2>Histórico de eventos</h2><p>{{ events|length }} evento(s) em ordem cronológica.</p></div></div>
+  {% if events %}<ol class="timeline">{% for event in events %}<li class="timeline-item"><span class="timeline-item__mark" aria-hidden="true">{{ icon('activity', 16) }}</span><div><div class="timeline-item__heading"><strong>{{ event.event_type|replace('_', ' ')|capitalize }}</strong><time datetime="{{ event.created_at.isoformat() }}">{{ event.created_at.strftime('%d/%m/%Y %H:%M:%S') }}</time></div><p>{{ event.description }}</p><small>Ator: {{ event.actor }}{% if event.previous_value or event.new_value %} · {{ event.previous_value or '—' }} → {{ event.new_value or '—' }}{% endif %}</small></div></li>{% endfor %}</ol>{% else %}<p class="muted-copy">Nenhum evento registrado para este atendimento.</p>{% endif %}
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='js/ticket_detail.js') }}" defer></script>{% endblock %}

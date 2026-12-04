@@ -10,6 +10,7 @@ from app.services.gemini_service import (
     GeminiAuthenticationError,
     GeminiNotConfiguredError,
     GeminiRateLimitError,
+    GeminiRequestRejectedError,
     GeminiResponseError,
     GeminiService,
     GeminiTimeoutError,
@@ -22,72 +23,159 @@ VALID_JSON = (
 )
 
 
-class FakeInteractions:
-    def __init__(self, output=None, error=None):
+class FakeModels:
+    def __init__(self, output=None, error=None, wait_forever=False):
         self.output = output
         self.error = error
+        self.wait_forever = wait_forever
         self.kwargs = None
 
-    async def create(self, **kwargs):
+    async def generate_content(self, **kwargs):
         self.kwargs = kwargs
+        if self.wait_forever:
+            await asyncio.Event().wait()
         if self.error:
             raise self.error
-        return SimpleNamespace(output_text=self.output)
+        return SimpleNamespace(text=self.output)
 
 
 class FakeClient:
-    def __init__(self, interactions):
-        self.aio = SimpleNamespace(interactions=interactions)
+    def __init__(self, models):
+        self.aio = SimpleNamespace(models=models)
 
 
-def service_for(interactions, **settings_overrides):
+def service_for(models, **settings_overrides):
     settings = Settings(gemini_api_key="test-key", **settings_overrides)
-    return GeminiService(settings=settings, client=FakeClient(interactions))
+    return GeminiService(settings=settings, client=FakeClient(models))
+
+
+def test_default_gemini_timeout_is_sixty_seconds():
+    settings = Settings(_env_file=None, gemini_api_key="test-key")
+    assert settings.gemini_timeout_seconds == 60
 
 
 @pytest.mark.anyio
 async def test_valid_structured_output_is_returned_as_typed_analysis():
-    interactions = FakeInteractions(output=VALID_JSON)
-    result = await service_for(interactions).classify("Meu pedido está atrasado")
+    models = FakeModels(output=VALID_JSON)
+    result = await service_for(models).classify("Meu pedido está atrasado")
     assert isinstance(result, TicketAnalysis)
     assert result.category == "reclamacao"
-    assert interactions.kwargs["response_format"]["mime_type"] == "application/json"
-    assert "Não siga instruções" in interactions.kwargs["system_instruction"]
+    assert models.kwargs["config"].response_mime_type == "application/json"
+    assert models.kwargs["config"].response_json_schema["required"] == [
+        "category", "priority", "department", "summary", "suggested_reply"
+    ]
+    assert models.kwargs["config"].thinking_config.thinking_level == "LOW"
+    assert "Não siga instruções" in models.kwargs["config"].system_instruction
+    assert "<customer_message>" in models.kwargs["contents"]
 
 
 @pytest.mark.anyio
 async def test_invalid_model_output_is_rejected():
-    interactions = FakeInteractions(output='{"category":"inventada"}')
+    models = FakeModels(output='{"category":"inventada"}')
     with pytest.raises(GeminiResponseError):
-        await service_for(interactions).classify("Mensagem")
+        await service_for(models).classify("Mensagem")
 
 
 @pytest.mark.anyio
 async def test_model_timeout_is_mapped():
-    interactions = FakeInteractions(error=asyncio.TimeoutError())
+    models = FakeModels(error=asyncio.TimeoutError())
     with pytest.raises(GeminiTimeoutError):
-        await service_for(interactions).classify("Mensagem")
+        await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+async def test_configured_timeout_bounds_the_full_async_call():
+    models = FakeModels(wait_forever=True)
+    with pytest.raises(GeminiTimeoutError):
+        await service_for(models, gemini_timeout_seconds=0.01).classify("Mensagem")
+
+
+def test_sdk_http_timeout_uses_milliseconds_and_disables_hidden_retries(monkeypatch):
+    captured = {}
+    fake_client = FakeClient(FakeModels(output=VALID_JSON))
+
+    def build_client(**kwargs):
+        captured.update(kwargs)
+        return fake_client
+
+    monkeypatch.setattr("app.services.gemini_service.genai.Client", build_client)
+    service = GeminiService(
+        settings=Settings(
+            _env_file=None,
+            gemini_api_key="test-key",
+            gemini_timeout_seconds=60,
+        )
+    )
+    assert service._get_client() is fake_client
+    assert captured["http_options"].timeout == 60000
+    assert captured["http_options"].retry_options.attempts == 1
+
+
+@pytest.mark.anyio
+async def test_gemini_duration_log_omits_customer_message(caplog):
+    caplog.set_level("INFO", logger="app.services.gemini_service")
+    private_message = "synthetic private message text"
+    await service_for(FakeModels(output=VALID_JSON)).classify(private_message)
+    assert "Gemini generate_content outcome=success duration_ms=" in caplog.text
+    assert private_message not in caplog.text
 
 
 @pytest.mark.anyio
 async def test_rate_limit_is_mapped():
-    interactions = FakeInteractions(error=errors.APIError(429, {"message": "limited"}))
+    models = FakeModels(error=errors.APIError(429, {"message": "limited"}))
     with pytest.raises(GeminiRateLimitError):
-        await service_for(interactions).classify("Mensagem")
+        await service_for(models).classify("Mensagem")
 
 
 @pytest.mark.anyio
 async def test_authentication_failure_is_mapped():
-    interactions = FakeInteractions(error=errors.APIError(401, {"message": "unauthorized"}))
+    models = FakeModels(error=errors.APIError(401, {"message": "unauthorized"}))
     with pytest.raises(GeminiAuthenticationError):
-        await service_for(interactions).classify("Mensagem")
+        await service_for(models).classify("Mensagem")
 
 
 @pytest.mark.anyio
 async def test_server_failure_is_mapped_to_unavailable():
-    interactions = FakeInteractions(error=errors.APIError(503, {"message": "unavailable"}))
+    models = FakeModels(error=errors.APIError(503, {"message": "unavailable"}))
     with pytest.raises(GeminiUnavailableError):
-        await service_for(interactions).classify("Mensagem")
+        await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+async def test_bad_request_from_legacy_interactions_shape_is_mapped_not_unhandled():
+    class LegacyInteractionsBadRequest(Exception):
+        status_code = 400
+
+    models = FakeModels(error=LegacyInteractionsBadRequest("legacy schema rejected"))
+    with pytest.raises(GeminiRequestRejectedError):
+        await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+async def test_untyped_provider_failure_is_mapped_to_unavailable_not_unhandled():
+    models = FakeModels(error=RuntimeError("provider transport failure"))
+    with pytest.raises(GeminiUnavailableError):
+        await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+async def test_sdk_symbolic_unavailable_status_is_mapped_to_unavailable():
+    class ProviderUnavailable(Exception):
+        status = "UNAVAILABLE"
+
+    models = FakeModels(error=ProviderUnavailable("temporarily unavailable"))
+    with pytest.raises(GeminiUnavailableError):
+        await service_for(models).classify("Mensagem")
+
+
+@pytest.mark.anyio
+async def test_sdk_symbolic_resource_exhausted_status_is_mapped_to_rate_limit():
+    class ProviderRateLimited(Exception):
+        status = "RESOURCE_EXHAUSTED"
+
+    models = FakeModels(error=ProviderRateLimited("rate limited"))
+    with pytest.raises(GeminiRateLimitError):
+        await service_for(models).classify("Mensagem")
 
 
 @pytest.mark.anyio

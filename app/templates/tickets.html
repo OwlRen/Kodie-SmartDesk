@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import icon, empty_state, status_badge %}
+{% block title %}Atendimentos{% endblock %}
+{% block breadcrumb %}Atendimentos{% endblock %}
+{% block page_title %}Atendimentos{% endblock %}
+{% block page_subtitle %}Pesquise, filtre e acompanhe a fila de solicitações.{% endblock %}
+{% block page_action %}<a class="button button--primary" href="/dashboard/tickets/new">{{ icon('plus', 18) }}<span>Novo atendimento</span></a>{% endblock %}
+{% block content %}
+{% if error %}<div class="notice notice--warning" role="alert"><div><h2>Lista indisponível</h2><p>{{ error }}</p></div></div>{% endif %}
+<section class="panel filter-panel" aria-labelledby="filters-title">
+  <div class="panel__heading"><div><h2 id="filters-title">Filtros</h2><p>Os filtros são aplicados no PostgreSQL antes da paginação.</p></div><span class="badge badge--neutral"><span class="badge__dot"></span>{{ listing.total if listing else 0 }} resultados</span></div>
+  <form class="filter-form" action="/dashboard/tickets" method="get">
+    <label class="search-field"><span class="visually-hidden">Pesquisar por nome, e-mail, mensagem ou resumo</span>{{ icon('search', 18) }}<input type="search" name="q" maxlength="200" value="{{ filters.q }}" placeholder="Buscar nome, e-mail ou conteúdo"></label>
+    <label class="select-field"><span class="visually-hidden">Filtrar categoria</span><select name="category"><option value="">Todas as categorias</option>{% for item in categories %}<option value="{{ item.value }}" {% if filters.category == item.value %}selected{% endif %}>{{ item.value|capitalize }}</option>{% endfor %}</select></label>
+    <label class="select-field"><span class="visually-hidden">Filtrar prioridade</span><select name="priority"><option value="">Todas as prioridades</option>{% for item in priorities %}<option value="{{ item.value }}" {% if filters.priority == item.value %}selected{% endif %}>{{ item.value|capitalize }}</option>{% endfor %}</select></label>
+    <label class="select-field"><span class="visually-hidden">Filtrar departamento</span><select name="department"><option value="">Todos os departamentos</option>{% for item in departments %}<option value="{{ item.value }}" {% if filters.department == item.value %}selected{% endif %}>{{ item.value|replace('_', ' ')|capitalize }}</option>{% endfor %}</select></label>
+    <label class="select-field"><span class="visually-hidden">Filtrar status</span><select name="status"><option value="">Todos os status</option>{% for item in statuses %}<option value="{{ item.value }}" {% if filters.status == item.value %}selected{% endif %}>{{ item.value|replace('_', ' ')|capitalize }}</option>{% endfor %}</select></label>
+    <label class="select-field"><span class="visually-hidden">Ordenar por data</span><select name="sort"><option value="created_at_desc" {% if filters.sort == 'created_at_desc' %}selected{% endif %}>Mais recentes</option><option value="created_at_asc" {% if filters.sort == 'created_at_asc' %}selected{% endif %}>Mais antigos</option></select></label>
+    <input type="hidden" name="limit" value="{{ filters.limit }}">
+    <div class="filter-actions"><button class="button button--primary button--small" type="submit">Aplicar filtros</button><a class="button button--quiet button--small" href="/dashboard/tickets">Limpar filtros</a></div>
+  </form>
+</section>
+
+<section class="panel ticket-list-panel">
+  <div class="panel__heading"><div><h2>Todos os atendimentos</h2><p>{% if listing and listing.total %}Exibindo {{ filters.page and ((filters.page - 1) * filters.limit + 1) }}–{{ (filters.page - 1) * filters.limit + listing.items|length }} de {{ listing.total }}{% else %}Nenhum resultado para os filtros atuais{% endif %}</p></div>
+    <form class="page-size-form" action="/dashboard/tickets" method="get"><label for="page-size">Por página</label><select id="page-size" name="limit"><option value="10" {% if filters.limit == 10 %}selected{% endif %}>10</option><option value="20" {% if filters.limit == 20 %}selected{% endif %}>20</option><option value="50" {% if filters.limit == 50 %}selected{% endif %}>50</option><option value="100" {% if filters.limit == 100 %}selected{% endif %}>100</option></select>{% for key in ['q','category','priority','department','status','sort'] %}{% if filters[key] %}<input type="hidden" name="{{ key }}" value="{{ filters[key] }}">{% endif %}{% endfor %}<button class="button button--quiet button--small" type="submit">Atualizar</button></form>
+  </div>
+  <div class="table-wrap"><table class="data-table data-table--tickets"><thead><tr><th scope="col">Cliente</th><th scope="col">Ticket</th><th scope="col">Categoria</th><th scope="col">Prioridade</th><th scope="col">Departamento</th><th scope="col">Status</th><th scope="col">Criado em</th><th scope="col"><span class="visually-hidden">Ações</span></th></tr></thead><tbody>
+    {% for ticket in (listing.items if listing else []) %}<tr><td><span class="table-primary-link">{{ ticket.customer_name }}</span><small>{{ ticket.customer_email }}</small></td><td><code>{{ ticket.id|string|truncate(13, True, '…') }}</code></td><td>{{ ticket.category.value|capitalize }}</td><td>{{ ticket.priority.value|capitalize }}</td><td>{{ ticket.department.value|replace('_', ' ')|capitalize }}</td><td>{{ status_badge(ticket.status.value) }}</td><td><time datetime="{{ ticket.created_at.isoformat() }}">{{ ticket.created_at.strftime('%d/%m/%Y %H:%M') }}</time></td><td><a class="button button--quiet button--small" href="/dashboard/tickets/{{ ticket.id }}">Abrir</a></td></tr>
+    {% else %}<tr><td colspan="8">{{ empty_state('Nenhum atendimento encontrado', 'Ajuste a pesquisa ou limpe os filtros para ver outros resultados.') }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <nav class="pagination" aria-label="Paginação de atendimentos">
+    <span>Página {{ filters.page }}{% if total_pages %} de {{ total_pages }}{% else %} de 0{% endif %}</span>
+    <div>{% if filters.page > 1 %}<a class="icon-button" href="{{ request.url.include_query_params(page=filters.page - 1) }}" aria-label="Página anterior">{{ icon('chevron', 17, 'icon--left') }}</a>{% else %}<button class="icon-button" type="button" disabled aria-label="Página anterior">{{ icon('chevron', 17, 'icon--left') }}</button>{% endif %}
+      {% for number in page_numbers %}<a class="pagination__current {% if number == filters.page %}is-active{% endif %}" href="{{ request.url.include_query_params(page=number) }}" {% if number == filters.page %}aria-current="page"{% endif %}>{{ number }}</a>{% endfor %}
+      {% if total_pages and filters.page < total_pages %}<a class="icon-button" href="{{ request.url.include_query_params(page=filters.page + 1) }}" aria-label="Próxima página">{{ icon('chevron', 17) }}</a>{% else %}<button class="icon-button" type="button" disabled aria-label="Próxima página">{{ icon('chevron', 17) }}</button>{% endif %}
+    </div>
+  </nav>
+</section>
+{% endblock %}

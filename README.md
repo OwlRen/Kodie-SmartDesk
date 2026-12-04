@@ -1,234 +1,238 @@
 # SmartDesk AI
 
-API para classificar mensagens de atendimento, priorizar tickets e sugerir respostas para revisão humana. O n8n recebe o webhook e encaminha os dados à API; Gemini faz a análise; Google Sheets armazena tickets e eventos. A primeira versão não responde automaticamente ao cliente.
+API para classificar mensagens de atendimento, priorizar tickets e sugerir respostas para revisão humana. O n8n recebe o webhook e encaminha os dados à API; Gemini faz a análise; PostgreSQL armazena tickets e eventos. A primeira versão não responde automaticamente ao cliente.
 
-## Problema e solução
+## Ideia e problema escolhido
 
-Mensagens de clientes exigem leitura manual para identificar assunto, urgência e setor responsável. O SmartDesk AI automatiza essa triagem, registra um histórico e oferece uma resposta sugerida ao atendente. As classificações são validadas antes de serem salvas.
+Uma pequena empresa recebe dúvidas, solicitações e reclamações e precisa identificar manualmente o assunto e o setor responsável. O SmartDesk AI automatiza a triagem e cria um histórico consultável, usando IA para classificar a mensagem.
+
+## Solução e funcionamento
+
+1. O webhook autenticado do n8n recebe e valida o atendimento.
+2. O workflow encaminha a mensagem à FastAPI usando autenticação por X-API-Key e uma Idempotency-Key.
+3. A API solicita uma classificação JSON estruturada ao Gemini e valida o resultado com Pydantic.
+4. A API cria o ticket e os eventos ticket_created e analysis_completed em uma única transação PostgreSQL.
+5. O n8n roteia a resposta por departamento e retorna o resultado ao chamador.
+
+A resposta sugerida é sempre para revisão humana. Os seis destinos lógicos do workflow são configuráveis e não enviam notificações.
 
 ## Funcionalidades
 
-- Classificação em `duvida`, `reclamacao`, `solicitacao`, `elogio` ou `outro`.
-- Prioridade `baixa`, `media`, `alta` ou `critica` e departamento correspondente.
+- Categorias duvida, reclamacao, solicitacao, elogio e outro.
+- Prioridades baixa, media, alta e critica.
+- Departamentos financeiro, logistica, suporte, comercial, atendimento e outro.
 - Resumo e resposta sugerida, sempre para revisão humana.
-- Persistência Google Sheets nas abas `Tickets` e `Events`.
-- Idempotência por `Idempotency-Key`, consultas com filtros e paginação, atualização de status e histórico de eventos.
-- Workflow n8n importável, com tratamento de erros e encaminhamentos configuráveis.
-- Execução local ou com Docker Compose.
+- Tickets e eventos persistidos no PostgreSQL.
+- Idempotência com restrição única no banco; reuso incompatível da chave retorna HTTP 409.
+- Consultas com filtros e paginação, atualização de status e histórico de eventos.
+- Workflow n8n exportável e importável.
 
 ## Tecnologias
 
-Python, FastAPI, Pydantic 2, Google GenAI SDK (`google-genai`), Google Sheets API v4, `google-auth`, n8n, Uvicorn, Docker Compose, Pytest e HTTPX.
+Python 3.12, FastAPI, Pydantic 2, google-genai 2.34.0, SQLAlchemy 2.0, Psycopg 3, Alembic, PostgreSQL 18, n8n 3.4.2, Docker Compose, Pytest e HTTPX.
 
-## Arquitetura
+## Persistência e consistência
 
-```mermaid
-flowchart LR
-    Cliente --> Webhook[n8n Webhook]
-    Webhook --> Normalizar[Edit Fields]
-    Normalizar --> API[FastAPI]
-    API --> Gemini[Google Gemini]
-    API --> Sheets[Google Sheets: Tickets e Events]
-    API --> Resultado[Resposta JSON]
-    Resultado --> Roteamento[n8n IF / Switch]
-    Roteamento --> Destinos[Destinos configuráveis]
-    Roteamento --> Respond[Respond to Webhook]
-```
+PostgreSQL é o armazenamento principal e exclusivo da aplicação. O PDF do desafio KODIE requer API, IA, automação e documentação; não determina uma tecnologia de persistência. A planilha anterior não foi excluída nem importada e pode ser mantida como backup externo.
 
-FastAPI é o único componente que acessa a planilha. Os destinos n8n são placeholders; não enviam notificações até serem configurados. Veja [docs/architecture.md](docs/architecture.md) para detalhes de persistência, idempotência e limitações.
+A criação do ticket e seus dois eventos iniciais, assim como cada mudança de status e seus eventos, são gravadas em transações. A chave Idempotency-Key tem restrição UNIQUE; quando omitida, a API gera uma chave interna única e a solicitação não é repetível de forma idempotente sem uma chave fornecida pelo cliente.
 
-## Requisitos
+Em requisições simultâneas com a mesma chave, a restrição no PostgreSQL impede tickets duplicados. Como a análise Gemini acontece antes da transação, duas requisições concorrentes ainda podem executar a classificação antes de uma delas encontrar o registro vencedor. Não há coordenação de execução única do provedor de IA.
 
-- Python 3.11 ou superior para execução local.
-- Para a stack completa: Docker Engine e Docker Compose v2.
-- Uma chave Gemini e uma Service Account Google com acesso à planilha para análise/persistência reais.
+Eventos referenciam tickets com ON DELETE RESTRICT, sem exclusão em cascata. A aplicação não expõe exclusão de tickets.
 
 ## Configuração
 
-Crie `.env` a partir do modelo apenas se o arquivo ainda não existir:
+Copie o exemplo somente se ainda não existir .env:
 
-```bash
+~~~
 cp .env.example .env
-```
+~~~
 
-Configure no `.env`:
+Preencha no .env uma senha aleatória exclusiva para o banco. As variáveis DATABASE_* configuram conexão, pool e timeouts. A conexão é construída com sqlalchemy.URL.create, que escapa caracteres especiais da senha sem interpolação manual.
 
 | Variável | Uso |
 | --- | --- |
-| `GEMINI_API_KEY` | Chave da Gemini API. |
-| `GEMINI_MODEL` | Modelo configurável; padrão `gemini-3.8-flash`. |
-| `GOOGLE_SHEETS_SPREADSHEET_ID` | ID entre `/d/` e `/edit` na URL da planilha. |
-| `GOOGLE_SERVICE_ACCOUNT_FILE` | Caminho local do JSON da Service Account. |
-| `N8N_API_KEY` | Segredo gerado por você para proteger as rotas de tickets da API. |
+| GEMINI_API_KEY | Chave da API Gemini. |
+| GEMINI_MODEL | Identificador configurável do modelo. |
+| GEMINI_TIMEOUT_SECONDS | Timeout Gemini em segundos (padrão: 60). |
+| N8N_API_KEY | Segredo compartilhado entre o n8n e as rotas protegidas da API. |
+| SMARTDESK_OPERATOR_USERNAME | Usuário único autorizado a entrar no painel. Não há valor padrão. |
+| SMARTDESK_OPERATOR_PASSWORD_HASH | Hash Argon2id da senha do operador; nunca coloque a senha original aqui. |
+| SMARTDESK_SESSION_MAX_AGE_SECONDS | Duração fixa da sessão opaca (padrão: 3600; intervalo: 300–86400). |
+| SMARTDESK_COOKIE_SECURE | Define o atributo Secure; habilite como `true` em HTTPS. HTTPS na própria requisição também o habilita. |
+| N8N_WEBHOOK_URL | Webhook de produção dentro da rede Docker; padrão `http://n8n:5678/webhook/smartdesk-ai`. |
+| N8N_WEBHOOK_SECRET | Valor da credencial Header Auth de entrada `X-SmartDesk-Webhook-Key`; separado de `N8N_API_KEY`. Configure manualmente o valor já existente no n8n. |
+| N8N_WEBHOOK_TIMEOUT_SECONDS | Limite total da chamada da camada web (padrão: 105 s), 15 s abaixo do timeout de 120 s do n8n. |
+| DATABASE_NAME, DATABASE_USER, DATABASE_PASSWORD | Banco e credenciais PostgreSQL locais. |
+| DATABASE_HOST, DATABASE_PORT | Endereço/porta para execução fora do Compose; o Compose usa o serviço postgres. |
+| DATABASE_POOL_SIZE, DATABASE_MAX_OVERFLOW | Limites do pool SQLAlchemy. |
+| DATABASE_CONNECT_TIMEOUT_SECONDS | Limite para conexão ao PostgreSQL. |
+| DATABASE_STATEMENT_TIMEOUT_SECONDS | Limite para execução de consultas. |
+| DATABASE_LOCK_TIMEOUT_SECONDS | Limite para aguardar locks. |
 
-Gere uma chave para `N8N_API_KEY` localmente e não a compartilhe:
+Gere N8N_API_KEY localmente, sem compartilhar o valor:
 
-```bash
+~~~
 python3 -c 'import secrets; print(secrets.token_urlsafe(32))'
-```
+~~~
 
-Não use um token da API pública do n8n como `N8N_API_KEY`. O mesmo segredo SmartDesk deve ser colocado no header `X-API-Key` do node HTTP Request do workflow. Nunca inclua `.env` ou credenciais Google no Git.
+Configure o mesmo segredo no credential HTTP Header Auth do n8n, no cabeçalho X-API-Key. Ele não é um token de API pública do n8n nem a chave Gemini. Nunca versione .env ou credenciais.
 
 ### Gemini
 
-Crie uma chave no [Google AI Studio](https://aistudio.google.com/app/apikey) e informe em `GEMINI_API_KEY`. O modelo é configurável por `GEMINI_MODEL`; a aplicação solicita saída JSON estruturada e valida o resultado com Pydantic. Consulte o [guia oficial da Gemini API](https://ai.google.dev/gemini-api/docs/get-started).
+Crie uma chave no [Google AI Studio](https://aistudio.google.com/app/apikey) e informe em GEMINI_API_KEY. O modelo padrão é `gemini-3.5-flash-lite`, configurável por GEMINI_MODEL. A integração usa `google-genai==2.34.0`, `generate_content`, `response_json_schema`, validação pelo schema Pydantic `TicketAnalysis` e `ThinkingLevel.LOW`, com timeout padrão de 60 segundos. A resposta sugerida é exclusivamente para revisão humana. O estado `gemini: configured` em `/health` apenas informa que há uma chave configurada; não confirma disponibilidade do provedor.
 
-### Google Sheets
+Pendências de revisão do prompt para a Etapa 5:
 
-1. Crie ou selecione um projeto no Google Cloud e habilite a Google Sheets API.
-2. Crie uma Service Account e gere uma chave JSON.
-3. Salve o arquivo em `credentials/service-account.json` (caminho ignorado pelo Git).
-4. Compartilhe a planilha com o e-mail da Service Account, com permissão de editor.
-5. Defina `GOOGLE_SHEETS_SPREADSHEET_ID` no `.env`.
+- Avaliar a consistência dos critérios de prioridade.
+- Refinar a distinção entre dúvida, reclamação e solicitação.
+- Evitar solicitar documentos financeiros sensíveis sem necessidade.
+- Evitar prometer estornos, prazos ou ações ainda não realizadas.
+- Impedir respostas sugeridas de solicitar senhas, códigos de autenticação ou dados completos de cartões.
 
-A planilha deve se chamar **SmartDesk AI — Atendimentos**. Na primeira operação, a API cria as abas `Tickets` e `Events` e os cabeçalhos ausentes, sem apagar dados existentes. Consulte as [instruções oficiais para criar chaves de Service Account](https://cloud.google.com/iam/docs/keys-create-delete).
+Esses itens são pendências; o prompt de classificação não foi alterado na etapa de qualificação do modelo.
 
-## Executar localmente
+## Executar com Docker Compose
 
-Na raiz do projeto:
+Requer Docker Engine e Docker Compose v2.
 
-```bash
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r requirements.txt
-```
-
-Inicie a API:
-
-```bash
-python -m uvicorn app.main:app --reload
-```
-
-Acesse `http://localhost:8000/docs` para a documentação interativa e `http://localhost:8000/health` para o estado da API e integrações. Sem as credenciais, a API inicia em modo degradado; a análise requer Gemini e Sheets configurados.
-
-## API
-
-As rotas de tickets exigem o header `X-API-Key`. A análise também aceita `Idempotency-Key` para evitar processamento duplicado.
-
-| Método | Endpoint | Descrição |
-| --- | --- | --- |
-| `GET` | `/` | Metadados da aplicação. |
-| `GET` | `/health` | API e estado das integrações. |
-| `POST` | `/api/v1/tickets/analyze` | Analisa e persiste um ticket e seus eventos. |
-| `GET` | `/api/v1/tickets` | Lista com filtros `category`, `priority`, `status`, `limit` e `offset`. |
-| `GET` | `/api/v1/tickets/{id}` | Consulta um ticket. |
-| `PATCH` | `/api/v1/tickets/{id}/status` | Atualiza status e grava eventos. |
-| `GET` | `/api/v1/tickets/{id}/events` | Consulta o histórico do ticket. |
-
-Exemplo de análise (substitua o placeholder localmente):
-
-```bash
-curl -X POST http://localhost:8000/api/v1/tickets/analyze \
-  -H 'Content-Type: application/json' \
-  -H 'X-API-Key: SUA_CHAVE_LOCAL' \
-  -H 'Idempotency-Key: demo-atendimento-001' \
-  -d '{
-    "customer_name": "Cliente Exemplo",
-    "customer_email": "cliente@example.com",
-    "message": "Meu pedido está atrasado. Podem verificar?"
-  }'
-```
-
-Exemplo de resposta (as classificações e o texto são gerados pela IA e podem variar):
-
-```json
-{
-  "id": "83e36d18-ae77-48d8-b7a4-0d7a34e248e1",
-  "customer_name": "Cliente Exemplo",
-  "customer_email": "cliente@example.com",
-  "original_message": "Meu pedido está atrasado. Podem verificar?",
-  "category": "reclamacao",
-  "priority": "media",
-  "department": "logistica",
-  "summary": "Cliente relata atraso no pedido e solicita verificação.",
-  "suggested_reply": "Vamos verificar o andamento do seu pedido e retornaremos com uma atualização.",
-  "status": "novo",
-  "created_at": "2026-12-02T12:00:00Z",
-  "updated_at": "2026-12-02T12:00:00Z"
-}
-```
-
-Transições permitidas: `novo` → `em_atendimento` ou `cancelado`; `em_atendimento` → `resolvido` ou `cancelado`. Estados finais não podem ser reabertos pela API nesta versão. Erros usam o formato `{"error":{"code":"...","message":"..."}}`.
-
-## Workflow n8n
-
-Importe `n8n/smartdesk_workflow.json` pela interface n8n. No node **HTTP Request — analisar ticket**, substitua o placeholder do header `X-API-Key` pelo segredo `N8N_API_KEY` local. Se a API e o n8n estiverem na mesma rede Docker deste Compose, a URL interna `http://api:8000` está correta.
-
-O Webhook de entrada exportado não tem autenticação; configure autenticação no node ou em um proxy antes de expô-lo fora do ambiente local. O workflow fica inativo após importação. Os nodes **Destino configurável** não enviam mensagens e a resposta sugerida não deve ser enviada ao cliente automaticamente.
-
-## Docker Compose
-
-O Compose inicia a API e n8n na mesma rede, publica as portas apenas no loopback do host e preserva o estado do n8n no volume `n8n_data`. As credenciais Google são montadas em leitura no container FastAPI e excluídas do contexto da imagem por `.dockerignore`.
-
-```bash
-# Preencha .env primeiro; no Linux, alinhe o UID para leitura da credencial montada.
-export LOCAL_UID="$(id -u)"
+~~~
 docker compose config --quiet
 docker compose up --build -d
 docker compose ps
-```
+~~~
 
-Interfaces locais: API em `http://localhost:8000/docs`, n8n em `http://localhost:5678`. Logs: `docker compose logs -f api n8n`. Parada sem apagar os dados: `docker compose down`. A instalação está descrita na [documentação oficial do n8n para Docker Compose](https://docs.n8n.io/deploy/host-n8n/install-options/install-using-docker-compose/).
+O Compose inicia FastAPI, PostgreSQL 18.7 e n8n 3.4.2. PostgreSQL possui volume persistente próprio, healthcheck pg_isready e não publica a porta no host. A API aguarda o healthcheck e executa alembic upgrade head antes de iniciar. O n8n preserva seu volume existente n8n_data; o banco de tickets é separado e não é usado pelo n8n.
+
+URLs locais: API em http://localhost:8000/docs, n8n em http://localhost:5678. Para acompanhar os serviços: docker compose logs -f api postgres n8n. Parada não destrutiva: docker compose stop.
+
+O usuário local da API também pode executar com um PostgreSQL acessível em DATABASE_HOST:
+
+~~~
+alembic upgrade head
+python -m uvicorn app.main:app --reload
+~~~
+
+## Migrações
+
+Migrações versionadas ficam em alembic/. A inicial cria enums PostgreSQL, tabelas, índices, chave única e chave estrangeira.
+
+~~~
+alembic upgrade head
+alembic current
+~~~
+
+Não use create_all como substituto das migrações. Downgrade só deve ser testado no banco descartável do perfil de testes.
+
+## API
+
+As rotas de tickets exigem X-API-Key. A análise aceita Idempotency-Key.
+
+| Método | Endpoint | Descrição |
+| --- | --- | --- |
+| GET | / | Metadados da aplicação. |
+| GET | /health | Verifica a API e conectividade PostgreSQL; Gemini aparece apenas como configurado/não configurado. |
+| POST | /api/v1/tickets/analyze | Classifica e persiste ticket e eventos. |
+| GET | /api/v1/tickets | Lista com filtros category, priority, department, status, q, sort, limit e offset. Os novos filtros são opcionais. |
+| GET | /api/v1/tickets/{id} | Consulta um ticket. |
+| PATCH | /api/v1/tickets/{id}/status | Atualiza status e grava eventos atomicamente. |
+| GET | /api/v1/tickets/{id}/events | Consulta o histórico em ordem cronológica. |
+
+`department`, `q` e `sort` são filtros opcionais novos; categoria/prioridade/status/limit/offset e o formato de `TicketListResponse` permanecem compatíveis. A ordenação aceita apenas `created_at_asc` e `created_at_desc`.
+
+Exemplo sintético (substitua o placeholder localmente):
+
+~~~
+curl -X POST http://localhost:8000/api/v1/tickets/analyze \
+  -H 'Content-Type: application/json' \
+  -H 'X-API-Key: SUA_CHAVE_LOCAL' \
+  -H 'Idempotency-Key: qa-atendimento-001' \
+  -d '{
+    "customer_name": "Cliente Exemplo",
+    "customer_email": "cliente@example.com",
+    "message": "Mensagem sintética para validar a classificação."
+  }'
+~~~
+
+Transições permitidas: novo → em_atendimento ou cancelado; em_atendimento → resolvido ou cancelado. Estados finais não podem ser reabertos pela API. Erros usam {"error":{"code":"...","message":"..."}}.
+
+## Interface administrativa — Etapa 4
+
+O painel Jinja2 está disponível em `/dashboard`; o login fica em `/login`. Todas as páginas e rotas JSON sob `/dashboard/api/` exigem sessão autenticada. Sem configuração de usuário e hash, o login retorna HTTP 503 e o painel permanece bloqueado; a API REST e sua autenticação `X-API-Key` continuam independentes.
+
+Para configurar o operador:
+
+1. Gere o hash sem exibir a senha original (após construir a imagem da API):
+
+   ~~~
+   docker compose run --rm --no-deps api python -m app.core.passwords
+   ~~~
+
+2. Defina `SMARTDESK_OPERATOR_USERNAME` e copie somente o hash impresso para `SMARTDESK_OPERATOR_PASSWORD_HASH` no `.env` existente. Não substitua nem compartilhe outras credenciais.
+3. Configure `N8N_WEBHOOK_SECRET` usando o valor da credencial de entrada já vinculada no n8n. A aplicação não gera nem altera esse segredo.
+4. Em HTTPS, defina `SMARTDESK_COOKIE_SECURE=true`; mantenha a URL do webhook com o endereço interno indicado abaixo.
+5. Reconstrua/recrie somente a API:
+
+   ~~~
+   docker compose build api
+   docker compose up -d --no-deps api
+   ~~~
+
+6. Acesse `http://localhost:8000/login` localmente e entre com o usuário/senha definidos. Se o login retornar 503, confira se username e hash estão preenchidos no ambiente da API.
+
+Configure `N8N_WEBHOOK_SECRET` manualmente com o valor da credencial Header Auth de entrada já vinculada ao webhook do n8n, cujo cabeçalho é `X-SmartDesk-Webhook-Key`. A aplicação não cria nem altera esse segredo. Ele não é `N8N_API_KEY`: este último autentica o n8n nas chamadas à API. A URL de produção usa `http://n8n:5678/webhook/smartdesk-ai` na rede Docker. Se o segredo não estiver definido, o painel continua acessível após login, mas criação retorna HTTP 503 sem chamar o n8n.
+
+Em HTTPS, configure `SMARTDESK_COOKIE_SECURE=true` (a requisição HTTPS também ativa Secure). Cookies são HttpOnly, SameSite=Lax, limitados ao caminho `/` e contêm somente um identificador aleatório opaco. As sessões e o limitador de login ficam em memória, expirando após uma hora por padrão; login troca o identificador, logout revoga a sessão no servidor. Reiniciar a API invalida sessões. Essa estratégia é intencional para o Compose de demonstração com um processo/worker; múltiplos workers exigiriam armazenamento compartilhado de sessões e rate limit, que não foi adicionado. Atrás de proxy, a limitação por endereço usa o cliente que a API observa; configure a confiança do proxy no servidor/rede antes de publicar, sem confiar em `X-Forwarded-For` arbitrário.
+
+Login, logout, criação, troca de chave de operação e atualização de status validam CSRF. O login limita cinco falhas por endereço em quinze minutos. A camada web aplica CSP sem scripts/styles inline, `X-Content-Type-Options`, `X-Frame-Options`, Referrer-Policy e Permissions-Policy. Conteúdo do cliente e resposta Gemini são renderizados com escape Jinja e `textContent`. O filtro `q` é removido das linhas de access log Uvicorn. A resposta sugerida exige revisão humana e nenhum envio ao cliente é feito.
+
+O dashboard calcula totais e agrupamentos diretamente no PostgreSQL, com consultas agregadas e apenas oito itens recentes. A listagem permite busca por nome/e-mail/mensagem/resumo, categoria, prioridade, departamento, status, data ascendente/descendente e páginas de até 100 itens. A REST `GET /api/v1/tickets` ganhou `department`, `q` e `sort` opcionais, preservando parâmetros e formato anteriores; `offset` é limitado a 1.000.000. Os parâmetros são validados e vinculados por SQLAlchemy.
+
+A criação usa exclusivamente o webhook n8n e preserva a chave da operação após timeout/erro de comunicação para retry idempotente. O timeout total da camada web é 105 segundos; não há retry automático. Timeout significa resultado potencialmente desconhecido; a interface orienta repetir os mesmos dados com a mesma chave. Alterar dados prepara outra chave/operação. O n8n permanece com timeout de 120 s. Consultas e alterações de status reutilizam serviços/repositórios da FastAPI diretamente; status/eventos continuam atômicos e o ator vem do nome da sessão.
+
+Rotas JSON protegidas (não publicadas no OpenAPI): `GET /dashboard/api/dashboard`, `GET /dashboard/api/tickets`, `GET /dashboard/api/tickets/{id}`, `GET /dashboard/api/tickets/{id}/events`, `PATCH /dashboard/api/tickets/{id}/status`, `POST /dashboard/api/tickets`, `POST /dashboard/api/ticket-operation`. O navegador não recebe API keys, segredo do webhook, credenciais do banco ou hash da senha.
+
+Com o Compose ativo e as variáveis do operador configuradas, abra `http://localhost:8000/login`. Para construir e iniciar apenas a API quando PostgreSQL já estiver ativo:
+
+~~~
+docker compose build api
+docker compose up -d --no-deps api
+~~~
+
+Antes de expor o painel fora do ambiente local, publique-o atrás de HTTPS e mantenha `SMARTDESK_COOKIE_SECURE=true`. As sessões e o rate limit em memória não suportam escalonamento horizontal.
+
+## Workflow n8n
+
+O workflow de produção já está publicado em `/webhook/smartdesk-ai`. `n8n/smartdesk_workflow.json` é o export para revisão; não é necessário reimportá-lo para a Etapa 4. A credencial de entrada `X-SmartDesk-Webhook-Key` permanece separada da credencial HTTP Header Auth que envia `X-API-Key` à FastAPI. A API da camada web chama `http://n8n:5678/webhook/smartdesk-ai` pela rede Compose; nenhum segredo fica no export ou navegador. O timeout do HTTP Request continua 120 segundos, cobrindo o limite Gemini de 60 segundos, os limites PostgreSQL e a margem operacional. A etapa não alterou nem reimportou workflow/credenciais.
 
 ## Testes
 
-Os testes usam mocks para Gemini e Google Sheets e não fazem chamadas externas ou pagas:
+Os testes automatizados do Gemini usam mocks e não chamam o provedor. Os testes da camada de persistência usam um serviço PostgreSQL real separado, efêmero e em tmpfs, sem volume ou porta publicada. Para executar a suíte e aplicar a migração no banco descartável:
 
-```bash
-python -m pytest -q
-```
+~~~
+docker compose --profile test run --rm integration-tests
+~~~
 
-Na revisão da Etapa 8, a suíte executou com **35 testes aprovados**. Integração real e inicialização Docker não foram verificadas neste ambiente porque Docker não está instalado; chamadas Gemini/Sheets reais também dependem das credenciais e conectividade configuradas.
+O comando exige .env configurado. O runner verifica APP_ENV=test e o nome do banco terminado em _test antes de limpar as tabelas. Testes do endpoint usam mocks dos serviços; casos de persistência, constraints, concorrência e timeout usam PostgreSQL real. Os testes não chamam Gemini real.
 
-## Estrutura do projeto
+## Documentação visual
 
-```text
-app/                 API, schemas, configurações e serviços
+O desafio KODIE pede capturas do fluxo completo, de uma execução bem-sucedida, configurações dos nodes e resultados das etapas. Organize capturas reais com breves descrições em docs/screenshots/ depois de importar e executar o workflow. Não inclua segredos, dados reais de clientes ou cabeçalhos de autenticação.
+
+## Estrutura
+
+~~~
+app/api/             Rotas e dependências FastAPI
+app/core/            Configuração, segurança e erros
+app/db/              Base declarativa, engine e sessões
+app/models/          Modelos PostgreSQL
+app/repositories/    Consultas SQL e gravações
+app/schemas/         Contratos e validação Pydantic
+app/services/        Regras de negócio e integração Gemini
 app/prompts/         Prompt de classificação
+alembic/             Migrações versionadas
 n8n/                 Workflow exportável
-tests/               Testes unitários e HTTP com mocks
-docs/                Arquitetura e capturas de tela
-credentials/         Credencial Google local (ignorada pelo Git)
-Dockerfile           Imagem da API
-docker-compose.yml   API e n8n
-```
-
-## Capturas de tela
-
-As capturas reais devem ser adicionadas em `docs/screenshots/` depois de importar e executar o workflow:
-
-- Canvas n8n com Webhook, FastAPI, Switch, destinos configuráveis e resposta.
-- Uma execução de teste bem-sucedida com dados fictícios.
-- Opcionalmente, a resposta da API no Swagger UI.
-
-Não há capturas incluídas nesta entrega porque a interface Docker/n8n não foi iniciada neste ambiente.
-
-## Publicar no GitHub
-
-Este repositório usa o branch `master` e já possui um remoto `origin`. Antes de publicar, confira que os arquivos locais secretos continuam ignorados e que o diff contém apenas arquivos esperados:
-
-```bash
-git status --short
-git check-ignore -v .env credentials/service-account.json
-git diff --check
-```
-
-Depois de revisar as alterações, adicione os arquivos do projeto, faça um commit e envie o branch:
-
-```bash
-git add README.md docs .dockerignore Dockerfile docker-compose.yml
-git add app n8n tests requirements.txt .env.example .gitignore AGENTS.md
-git commit -m "Finalize SmartDesk AI documentation and delivery"
-git push -u origin master
-```
-
-Nunca use `git add .` sem revisar `git status`; `.env`, chaves e arquivos em `credentials/` não devem ser publicados.
-
-## Limitações conhecidas
-
-- Google Sheets não oferece transação ou compare-and-swap; buscas e filtros varrem as linhas em memória e podem ficar lentos em planilhas grandes.
-- A idempotência é serializada dentro de um processo; requisições simultâneas atendidas por workers/containers diferentes ainda podem competir.
-- Persistência do ticket e eventos ocorre em chamadas separadas. A aplicação tenta recuperar eventos ausentes em retries idempotentes e reverter mudanças de status em falha de auditoria, mas não afirma atomicidade.
-- Uma falha Gemini antes de criar o ticket não gera `analysis_failed` na aba `Events`, pois isso criaria referência sem ticket correspondente.
-- n8n e FastAPI usam configurações de desenvolvimento local. Para exposição pública, configure TLS, autenticação no Webhook e controles de acesso adequados.
+tests/               Testes unitários e integração PostgreSQL
+docs/                Arquitetura e capturas
+~~~

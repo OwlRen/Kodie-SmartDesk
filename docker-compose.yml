@@ -1,4 +1,22 @@
 services:
+  postgres:
+    image: postgres:18.7
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-smartdesk}
+      POSTGRES_USER: ${DATABASE_USER:-smartdesk}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    volumes:
+      - postgres_data:/var/lib/postgresql
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 3s
+      start_period: 10s
+      retries: 12
+    networks:
+      - smartdesk
+
   api:
     build:
       context: .
@@ -9,9 +27,15 @@ services:
       - .env
     environment:
       APP_ENV: development
-      GOOGLE_SERVICE_ACCOUNT_FILE: /run/credentials/service-account.json
-    volumes:
-      - ./credentials:/run/credentials:ro
+      DATABASE_HOST: postgres
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${DATABASE_NAME:-smartdesk}
+      DATABASE_USER: ${DATABASE_USER:-smartdesk}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    command: ["sh", "-c", "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
     ports:
       - "127.0.0.1:8000:8000"
     restart: unless-stopped
@@ -20,16 +44,60 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/', timeout=3)"
+        - "import json,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=12); raise SystemExit(0 if json.load(r).get('status') == 'ok' else 1)"
       interval: 30s
-      timeout: 5s
+      timeout: 15s
       start_period: 20s
       retries: 3
     networks:
       - smartdesk
 
+  postgres-test:
+    image: postgres:18.7
+    profiles: [test]
+    environment:
+      POSTGRES_DB: ${DATABASE_NAME:-smartdesk}_test
+      POSTGRES_USER: ${DATABASE_USER:-smartdesk}
+      POSTGRES_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    tmpfs:
+      - /var/lib/postgresql
+    restart: "no"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 2s
+      timeout: 3s
+      start_period: 5s
+      retries: 15
+    networks:
+      - smartdesk
+
+  integration-tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        APP_UID: ${LOCAL_UID:-1000}
+    profiles: [test]
+    depends_on:
+      postgres-test:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      APP_ENV: test
+      DATABASE_HOST: postgres-test
+      DATABASE_PORT: 5432
+      DATABASE_NAME: ${DATABASE_NAME:-smartdesk}_test
+      DATABASE_USER: ${DATABASE_USER:-smartdesk}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD:?Set DATABASE_PASSWORD in .env}
+    volumes:
+      - ./tests:/app/tests:ro
+    command: ["sh", "-c", "alembic upgrade head && pytest -q -p no:cacheprovider"]
+    networks:
+      - smartdesk
+
   n8n:
-    image: n8nio/n8n:2.49.9
+    image: n8nio/n8n:3.4.2
     depends_on:
       api:
         condition: service_healthy
@@ -66,3 +134,4 @@ networks:
 
 volumes:
   n8n_data:
+  postgres_data:

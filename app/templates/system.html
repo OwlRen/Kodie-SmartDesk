@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import icon, status_badge %}
+{% block title %}Informações do sistema{% endblock %}
+{% block breadcrumb %}Sistema{% endblock %}
+{% block page_title %}Informações do sistema{% endblock %}
+{% block page_subtitle %}Estado observado dos componentes e configuração segura.{% endblock %}
+{% block content %}
+<section class="notice notice--info"><span class="notice__icon">{{ icon('activity', 19) }}</span><div><h2>Verificações com escopo explícito</h2><p>O banco é verificado nesta página. Gemini e webhook são exibidos como configuração, sem chamadas pagas ou criação de tickets.</p></div></section>
+<section class="panel system-panel"><div class="panel__heading"><div><h2>Componentes</h2><p>Verificação no momento desta solicitação.</p></div><span class="panel__period">{{ icon('clock', 15) }} Agora</span></div>
+  <dl class="system-list">
+    <div class="system-row"><dt><span class="system-row__icon">{{ icon('activity', 19) }}</span><span><strong>Aplicação FastAPI</strong><small>Esta página foi servida pela API.</small></span></dt><dd>{{ status_badge('Disponível', 'success') }}</dd></div>
+    <div class="system-row"><dt><span class="system-row__icon">{{ icon('tickets', 19) }}</span><span><strong>PostgreSQL</strong><small>Conectividade verificada nesta solicitação.</small></span></dt><dd>{% if database_status == 'ok' %}{{ status_badge('Conectado', 'success') }}{% else %}{{ status_badge('Indisponível', 'danger') }}{% endif %}</dd></div>
+    <div class="system-row"><dt><span class="system-row__icon">{{ icon('sparkles', 19) }}</span><span><strong>Gemini · {{ gemini_model }}</strong><small>O estado abaixo indica apenas configuração, não disponibilidade do provedor.</small></span></dt><dd>{% if gemini_status == 'configured' %}{{ status_badge('Configurado', 'success') }}{% else %}{{ status_badge('Não configurado', 'warning') }}{% endif %}</dd></div>
+    <div class="system-row"><dt><span class="system-row__icon">{{ icon('activity', 19) }}</span><span><strong>Webhook n8n</strong><small>URL e credencial de entrada estão verificadas apenas quanto à configuração.</small></span></dt><dd>{% if webhook_configured %}{{ status_badge('Configurado', 'success') }}{% else %}{{ status_badge('Não configurado', 'warning') }}{% endif %}</dd></div>
+  </dl>
+</section>
+<section class="panel system-note"><h2>Privacidade</h2><p>Chaves, URLs privadas e valores do arquivo de ambiente não são enviados ao navegador. O estado do webhook não executa uma análise de teste.</p></section>
+{% endblock %}

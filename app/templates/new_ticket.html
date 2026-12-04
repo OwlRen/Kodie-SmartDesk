@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% from "components/macros.html" import icon %}
+{% block title %}Novo atendimento{% endblock %}
+{% block breadcrumb %}Novo atendimento{% endblock %}
+{% block page_title %}Novo atendimento{% endblock %}
+{% block page_subtitle %}Envie a mensagem para análise pelo workflow de produção do n8n.{% endblock %}
+{% block content %}
+{% if not webhook_configured %}<div class="notice notice--warning" role="alert"><div><h2>Criação indisponível</h2><p>A configuração do webhook não está completa. O formulário não será enviado até que o endpoint e a credencial estejam definidos.</p></div></div>{% endif %}
+<div class="content-grid new-ticket-grid">
+  <section class="panel form-panel" aria-labelledby="form-title">
+    <div class="panel__heading"><div><h2 id="form-title">Dados do atendimento</h2><p>O conteúdo seguirá pelo n8n e será salvo após análise.</p></div><span class="required-note"><span aria-hidden="true">*</span> Campo obrigatório</span></div>
+    <form id="ticket-form" data-endpoint="/dashboard/api/tickets" data-operation-endpoint="/dashboard/api/ticket-operation" data-webhook-configured="{{ 'true' if webhook_configured else 'false' }}" novalidate>
+      <input type="hidden" name="idempotency_key" value="{{ operation_id }}">
+      <div class="form-field"><label for="customer-name">Nome do cliente <span aria-hidden="true">*</span></label><input id="customer-name" name="customer_name" autocomplete="name" maxlength="120" required aria-describedby="customer-name-help"><small id="customer-name-help">Até 120 caracteres.</small><span class="field-error" data-error-for="customer-name"></span></div>
+      <div class="form-field"><label for="customer-email">E-mail do cliente <span aria-hidden="true">*</span></label><input id="customer-email" name="customer_email" type="email" autocomplete="email" maxlength="254" required aria-describedby="customer-email-help"><small id="customer-email-help">Usado para identificar o atendimento.</small><span class="field-error" data-error-for="customer-email"></span></div>
+      <div class="form-field"><label for="customer-message">Mensagem original <span aria-hidden="true">*</span></label><textarea id="customer-message" name="message" rows="7" maxlength="5000" required aria-describedby="message-help"></textarea><div class="field-meta"><small id="message-help">Até 5.000 caracteres. Preserve o conteúdo recebido.</small><small><span id="message-count">0</span>/5000</small></div><span class="field-error" data-error-for="customer-message"></span></div>
+      <div class="form-actions"><button class="button button--primary" type="submit" id="analyze-ticket" {% if not webhook_configured %}disabled{% endif %}>{{ icon('sparkles', 18) }}<span>Analisar atendimento</span></button><button class="button button--quiet" type="button" data-new-operation hidden>Iniciar nova operação</button><a class="button button--quiet" href="/dashboard/tickets">Cancelar</a></div>
+      <p class="form-status" id="form-status" role="status" aria-live="polite" tabindex="-1"></p>
+    </form>
+  </section>
+
+  <aside class="panel analysis-panel" aria-labelledby="analysis-title">
+    <div class="panel__heading"><div><h2 id="analysis-title">Resultado da análise</h2><p>Retorno do workflow n8n.</p></div><span class="analysis-mark">{{ icon('sparkles', 19) }}</span></div>
+    <div class="analysis-placeholder" data-result-empty><span class="analysis-placeholder__icon">{{ icon('activity', 24) }}</span><strong>Aguardando análise</strong><p>Nenhuma resposta será enviada automaticamente ao cliente.</p></div>
+    <dl class="analysis-fields" data-result hidden>
+      <div><dt>ID do ticket</dt><dd data-result-id>—</dd></div><div><dt>Categoria</dt><dd data-result-category>—</dd></div><div><dt>Prioridade</dt><dd data-result-priority>—</dd></div><div><dt>Departamento</dt><dd data-result-department>—</dd></div><div><dt>Resumo</dt><dd data-result-summary>—</dd></div><div><dt>Resposta sugerida</dt><dd data-result-reply>—</dd></div><div><dt>Destino do encaminhamento lógico</dt><dd data-result-destination>—</dd></div>
+    </dl>
+    <a class="button button--quiet button--full" data-result-link href="#" hidden>Abrir detalhes do atendimento</a>
+    <p class="human-review-note">{{ icon('alert', 16) }}<span>Resposta gerada por IA: precisa de revisão humana. O destino indicado é lógico; nenhuma notificação externa foi enviada.</span></p>
+  </aside>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', path='js/ticket_form.js') }}" defer></script>{% endblock %}

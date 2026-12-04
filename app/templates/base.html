@@ -1,0 +1,88 @@
+{% from "components/macros.html" import icon %}
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="description" content="Painel administrativo do SmartDesk AI para organização de atendimentos.">
+  <title>{% block title %}SmartDesk AI{% endblock %} · SmartDesk AI</title>
+  <link rel="stylesheet" href="{{ url_for('static', path='css/variables.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/base.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/layout.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', path='css/components.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Pular para o conteúdo</a>
+  <button class="sidebar-backdrop" type="button" tabindex="-1" aria-label="Fechar navegação" data-sidebar-close></button>
+  <div class="app-shell">
+    <aside class="sidebar" id="primary-navigation" aria-label="Navegação principal">
+      <a class="brand" href="/dashboard" aria-label="SmartDesk AI, início">
+        <span class="brand__mark">{{ icon('brand', 24) }}</span>
+        <span class="brand__name">SmartDesk<span>AI</span></span>
+      </a>
+
+      <div class="sidebar__section-label">Workspace</div>
+      <nav class="nav-list">
+        <a class="nav-link {% if active_nav == 'dashboard' %}is-active{% endif %}" href="/dashboard" {% if active_nav == 'dashboard' %}aria-current="page"{% endif %}>
+          {{ icon('dashboard') }}<span>Dashboard</span>
+        </a>
+        <a class="nav-link {% if active_nav == 'tickets' %}is-active{% endif %}" href="/dashboard/tickets" {% if active_nav == 'tickets' %}aria-current="page"{% endif %}>
+          {{ icon('tickets') }}<span>Atendimentos</span>
+        </a>
+        <a class="nav-link {% if active_nav == 'new_ticket' %}is-active{% endif %}" href="/dashboard/tickets/new" {% if active_nav == 'new_ticket' %}aria-current="page"{% endif %}>
+          {{ icon('plus') }}<span>Novo atendimento</span>
+        </a>
+      </nav>
+
+      <div class="sidebar__section-label sidebar__section-label--lower">Sistema</div>
+      <nav class="nav-list">
+        <a class="nav-link {% if active_nav == 'system' %}is-active{% endif %}" href="/dashboard/system" {% if active_nav == 'system' %}aria-current="page"{% endif %}>
+          {{ icon('activity') }}<span>Informações do sistema</span>
+        </a>
+      </nav>
+
+      <div class="sidebar__bottom">
+        <div class="sidebar__phase">
+          <span class="phase-dot" aria-hidden="true"></span>
+          <span><strong>Etapa 4</strong><small>Painel conectado</small></span>
+        </div>
+        <div class="sidebar__operator">
+          <span class="operator-avatar" aria-hidden="true">{{ operator_username[:2]|upper }}</span>
+          <span><strong>{{ operator_username }}</strong><small>Operador autenticado</small></span>
+        </div>
+      </div>
+    </aside>
+
+    <div class="main-column">
+      <header class="topbar">
+        <button class="icon-button sidebar-toggle" type="button" aria-label="Abrir menu" aria-expanded="false" aria-controls="primary-navigation" data-sidebar-toggle>
+          {{ icon('menu', 21) }}
+        </button>
+        <div class="topbar__context"><span class="topbar__eyebrow">SmartDesk AI</span><span class="topbar__separator" aria-hidden="true">/</span><span>Painel administrativo</span></div>
+        <div class="topbar__right">
+          <span class="environment-badge"><span class="environment-badge__dot" aria-hidden="true"></span>Operação</span>
+          <form class="logout-form" action="/logout" method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="button button--quiet button--small" type="submit">Sair</button></form>
+        </div>
+      </header>
+
+      <main class="main-content" id="main-content">
+        <div class="page-heading">
+          <div>
+            <div class="breadcrumb"><span>SmartDesk AI</span>{{ icon('chevron', 14) }}<span>{% block breadcrumb %}Dashboard{% endblock %}</span></div>
+            <h1>{% block page_title %}Dashboard{% endblock %}</h1>
+            <p class="page-heading__subtitle">{% block page_subtitle %}Acompanhe e organize os atendimentos em um só lugar.{% endblock %}</p>
+          </div>
+          {% block page_action %}{% endblock %}
+        </div>
+        {% block content %}{% endblock %}
+      </main>
+      <footer class="app-footer"><span>SmartDesk AI</span><span>Respostas sugeridas exigem revisão humana.</span></footer>
+    </div>
+  </div>
+  <script src="{{ url_for('static', path='js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
